@@ -1,0 +1,752 @@
+using System.IO.Compression;
+using System.Text;
+using System.Text.Json;
+using WtSynth.Core;
+
+namespace WtSynth.Cli;
+
+internal static class Program
+{
+    public static async Task<int> Main(string[] args)
+    {
+        Console.OutputEncoding = Encoding.UTF8;
+        if (args.Length == 0 || args[0] is "-h" or "--help" or "help")
+        {
+            PrintUsage();
+            return 0;
+        }
+
+        string cmd = args[0].ToLowerInvariant();
+        string[] rest = args[1..];
+
+        try
+        {
+            return cmd switch
+            {
+                "ingest" => await CmdIngestAsync(rest),
+                "pack" => await CmdPackAsync(rest),
+                "diff-pack" => await CmdDiffPackAsync(rest),
+                "split-pack" => await CmdSplitPackAsync(rest),
+                "merge-pack" => await CmdMergePackAsync(rest),
+                "apply-patch" => await CmdApplyPatchAsync(rest),
+                "plan" => await CmdPlanOrSynthesizeAsync(rest, execute: false),
+                "synthesize" => await CmdPlanOrSynthesizeAsync(rest, execute: true),
+                "verify" => await CmdVerifyAsync(rest),
+                "sha-export" => CmdShaExport(rest),
+                "inspect-pack" => CmdInspectPack(rest),
+                "matrix" => await CmdMatrixAsync(rest),
+                "init-save" => CmdInitSave(rest),
+                "discover" => CmdDiscover(),
+                _ => UnknownCommand(cmd)
+            };
+        }
+        catch (Exception ex)
+        {
+            Console.Error.WriteLine($"[ERROR] {ex.Message}");
+            return 1;
+        }
+    }
+
+    private static int UnknownCommand(string cmd)
+    {
+        Console.Error.WriteLine($"Unknown command: {cmd}");
+        PrintUsage();
+        return 2;
+    }
+
+    private static void PrintUsage()
+    {
+        Console.WriteLine("""
+            wt-synth — War Thunder Offline Multi-Version CAS Packager, Synthesizer & Verifier
+
+            Commands:
+              ingest       --wop <dir> --out <recipe.wtrecipe.json> [--out-br <file.wtrecipe.br>] [--out-sha <file.sha256>] [--version <ver>]
+              pack         --wop <dir> [--recipe <file>] [--online <dir> ...] --out <file.wtpack> [--reuse-mode smaller|compat] [--split-size auto|0|fat32|1900M|3800M] [--custom-version <text>] [--pack-desc <text>] [--include-infantry] [--level fastest|optimal|none]
+              diff-pack    --from <wop-dir|.wtpack|.wtpack.001> --to <wop-dir|.wtpack|.wtpack.001> --out <delta.wtpack> [--split-size auto|0|fat32|1900M|3800M] [--custom-version <text>] [--pack-desc <text>] [--include-infantry] [--level fastest|optimal|none]
+              split-pack   --in <file.wtpack|.wtpack.001|.zip|.zip.001> --out <out.wtpack> [--split-size 3800M|fat32|1900M|1G]
+              merge-pack   --in <file.wtpack.001|.zip|.zip.001> --out <single.wtpack>
+              apply-patch  --wop <current-wop-dir> --patch <delta.wtpack|.wtpack.001> [--target <out-dir>] [--donor <online-dir> ...] [--include-infantry] [--copy] [--dry-run]
+              plan         --donor <dir> [--donor <dir> ...] [--pack <file.wtpack|.wtpack.001>] [--recipe <file>] --target <dir> [--reuse-mode smaller|compat] [--include-infantry] [--copy]
+              synthesize   --donor <dir> [--donor <dir> ...] [--pack <file.wtpack|.wtpack.001>] [--recipe <file>] --target <dir> [--reuse-mode smaller|compat] [--include-infantry] [--copy] [--repair] [--overwrite-config] [--save-mode none|empty|full] [--overwrite-save]
+              init-save    --target <wop-dir> --mode empty|full [--overwrite]
+              verify       --recipe <file.wtrecipe.json|.br|.wtpack|.wtpack.001|.sha256> --target <dir> [--mode quick|full] [--strict-user] [--out-json <report.json>]
+              sha-export   --recipe <file> --out <file.sha256> [--exclude-optional]
+              inspect-pack --pack <file.wtpack|.wtpack.001|.zip|.zip.001>
+              matrix       --recipe <file> [--recipe ...] --donor <dir> [--donor ...]
+              discover     Auto-discover local Steam / Gaijin War Thunder installations
+            """);
+    }
+
+    private static Dictionary<string, List<string>> ParseArgs(string[] args)
+    {
+        var map = new Dictionary<string, List<string>>(StringComparer.OrdinalIgnoreCase);
+        for (int i = 0; i < args.Length; i++)
+        {
+            string a = args[i];
+            if (a.StartsWith("--"))
+            {
+                string key = a[2..];
+                if (!map.TryGetValue(key, out var list))
+                {
+                    list = new List<string>();
+                    map[key] = list;
+                }
+                if (i + 1 < args.Length && !args[i + 1].StartsWith("--"))
+                {
+                    list.Add(args[++i]);
+                }
+                else
+                {
+                    list.Add("true");
+                }
+            }
+        }
+        return map;
+    }
+
+    private static string RequireArg(Dictionary<string, List<string>> map, string key)
+    {
+        if (!map.TryGetValue(key, out var list) || list.Count == 0 || list[0] == "true")
+            throw new ArgumentException($"Missing required option --{key}");
+        return list[0];
+    }
+
+    private static string? OptionalArg(Dictionary<string, List<string>> map, string key)
+        => map.TryGetValue(key, out var list) && list.Count > 0 && list[0] != "true" ? list[0] : null;
+
+    private static bool HasFlag(Dictionary<string, List<string>> map, string key)
+        => map.ContainsKey(key);
+
+    private static List<string> MultiArg(Dictionary<string, List<string>> map, string key)
+        => map.TryGetValue(key, out var list) ? list.Where(x => x != "true").ToList() : new List<string>();
+
+    private static IProgress<ProgressUpdate> CreateConsoleProgress()
+    {
+        long lastTick = 0;
+        return new Progress<ProgressUpdate>(u =>
+        {
+            long now = Environment.TickCount64;
+            if (u.Completed < u.Total && now - lastTick < 1500) return;
+            lastTick = now;
+            double pct = u.TotalBytes > 0 ? (double)u.BytesProcessed / u.TotalBytes * 100.0 : (u.Total > 0 ? (double)u.Completed / u.Total * 100.0 : 100.0);
+            Console.WriteLine($"  [{u.Phase}] {u.Completed}/{u.Total} ({pct:F1}%) | {Hashing.FormatBytes(u.BytesProcessed)}/{Hashing.FormatBytes(u.TotalBytes)}");
+        });
+    }
+
+    private static async Task<int> CmdIngestAsync(string[] args)
+    {
+        var map = ParseArgs(args);
+        string wopDir = RequireArg(map, "wop");
+        string outJson = RequireArg(map, "out");
+        string? outBr = OptionalArg(map, "out-br");
+        string? outSha = OptionalArg(map, "out-sha");
+        string? ver = OptionalArg(map, "version");
+
+        Console.WriteLine($"[ingest] Scanning golden WOP directory: {wopDir}");
+        var sw = System.Diagnostics.Stopwatch.StartNew();
+        var recipe = await RecipeSerializer.IngestOfflineDirectoryAsync(
+            wopDir,
+            wopVersionOverride: ver,
+            progress: CreateConsoleProgress());
+        sw.Stop();
+
+        RecipeSerializer.SaveJson(recipe, outJson);
+        Console.WriteLine($"[ingest] Saved JSON recipe -> {Path.GetFullPath(outJson)}");
+
+        if (!string.IsNullOrEmpty(outBr))
+        {
+            RecipeSerializer.SaveCompressed(recipe, outBr);
+            Console.WriteLine($"[ingest] Saved Brotli recipe -> {Path.GetFullPath(outBr)} ({Hashing.FormatBytes(new FileInfo(outBr).Length)})");
+        }
+        if (!string.IsNullOrEmpty(outSha))
+        {
+            RecipeSerializer.ExportSha256SumFile(recipe, outSha);
+            Console.WriteLine($"[ingest] Saved SHA-256 table -> {Path.GetFullPath(outSha)}");
+        }
+
+        var byRole = recipe.Files.GroupBy(f => f.Role).OrderBy(g => g.Key);
+        Console.WriteLine($"\nIngest Summary ({sw.Elapsed.TotalSeconds:F1}s): WOP={recipe.WopVersion}, Engine={recipe.EngineVersion}");
+        Console.WriteLine($"  Total files : {recipe.Files.Count} ({Hashing.FormatBytes(recipe.TotalBytes)})");
+        foreach (var g in byRole)
+        {
+            Console.WriteLine($"    {g.Key,-14}: {g.Count(),6} files  {Hashing.FormatBytes(g.Sum(x => x.Size)),12}");
+        }
+        return 0;
+    }
+
+    private static ReuseMode ParseReuseMode(string? s) => (s ?? "smaller").ToLowerInvariant() switch
+    {
+        "compat" or "compatibility" or "models" or "models-only" => ReuseMode.BetterCompatibilityModelsOnly,
+        _ => ReuseMode.SmallerSizeAllMatching
+    };
+
+    private static async Task<int> CmdPackAsync(string[] args)
+    {
+        var map = ParseArgs(args);
+        var recipePaths = MultiArg(map, "recipe");
+        var wopDirs = MultiArg(map, "wop");
+        var onlineDirs = MultiArg(map, "online");
+        string outPack = RequireArg(map, "out");
+        bool includeInfantry = HasFlag(map, "include-infantry");
+        var reuseMode = ParseReuseMode(OptionalArg(map, "reuse-mode"));
+        string? customVersion = OptionalArg(map, "custom-version");
+        string? packDesc = OptionalArg(map, "pack-desc");
+        string levelStr = OptionalArg(map, "level") ?? "fastest";
+        string splitSpec = OptionalArg(map, "split-size") ?? "auto";
+        long maxVolumeBytes = FileSystemHelper.ParseSplitSize(splitSpec, outPack);
+        string? cacheDir = OptionalArg(map, "cache-dir");
+
+        if (wopDirs.Count == 0)
+            throw new ArgumentException("Provide at least one --wop <dir>.");
+        if (recipePaths.Count > 0 && recipePaths.Count != wopDirs.Count)
+            throw new ArgumentException("When providing --recipe, its count must match --wop.");
+
+        CompressionLevel level = levelStr.ToLowerInvariant() switch
+        {
+            "none" => CompressionLevel.NoCompression,
+            "optimal" => CompressionLevel.Optimal,
+            "smallest" => CompressionLevel.SmallestSize,
+            _ => CompressionLevel.Fastest
+        };
+
+        var wopSources = new List<(RecipeDocument, string)>();
+        for (int i = 0; i < wopDirs.Count; i++)
+        {
+            RecipeDocument r;
+            if (recipePaths.Count > 0)
+            {
+                r = RecipeSerializer.LoadAny(recipePaths[i]);
+            }
+            else
+            {
+                Console.WriteLine($"[pack] Auto-ingesting WOP directory #{i + 1}: {wopDirs[i]}");
+                r = await RecipeSerializer.IngestOfflineDirectoryAsync(wopDirs[i], progress: CreateConsoleProgress());
+            }
+            if (!string.IsNullOrWhiteSpace(customVersion) || !string.IsNullOrWhiteSpace(packDesc))
+            {
+                r = WopDeltaEngine.ApplyCustomVersionMetadata(r, customVersion, packDesc);
+            }
+            wopSources.Add((r, wopDirs[i]));
+        }
+
+        var onlinePools = new List<DonorPool>();
+        for (int i = 0; i < onlineDirs.Count; i++)
+        {
+            Console.WriteLine($"[pack] Scanning reference online donor #{i + 1}: {onlineDirs[i]}");
+            var pool = new DonorPool();
+            string? cachePath = cacheDir != null ? Path.Combine(cacheDir, $"donor_cache_{i}.json") : null;
+            await pool.AddDonorDirectoryAsync(onlineDirs[i], cacheFilePath: cachePath, progress: CreateConsoleProgress());
+            onlinePools.Add(pool);
+        }
+
+        string splitLabel = maxVolumeBytes > 0 ? Hashing.FormatBytes(maxVolumeBytes) : "single-file";
+        Console.WriteLine($"[pack] Building .wtpack (reuseMode={reuseMode}, split={splitLabel}, includeInfantry={includeInfantry}, level={level}) -> {outPack}");
+        var res = await Packager.BuildPackageAsync(
+            wopSources,
+            onlinePools,
+            outPack,
+            reuseMode: reuseMode,
+            includeOptionalInfantry: includeInfantry,
+            compressionLevel: level,
+            description: packDesc,
+            maxVolumeBytes: maxVolumeBytes,
+            progress: CreateConsoleProgress());
+
+        Console.WriteLine("\nPack Build Complete:");
+        Console.WriteLine($"  Output Package    : {res.OutputPath}");
+        if (res.VolumeCount > 1)
+        {
+            Console.WriteLine($"  Split Volumes     : {res.VolumeCount} volume(s)");
+            foreach (string v in res.OutputVolumePaths)
+                Console.WriteLine($"    - {Path.GetFileName(v)} ({Hashing.FormatBytes(new FileInfo(v).Length)})");
+        }
+        Console.WriteLine($"  Reuse Mode        : {res.ReuseMode}");
+        Console.WriteLine($"  Packed Objects    : {res.PackedUniqueObjects} unique files ({Hashing.FormatBytes(res.TotalRawBytes)} raw)");
+        Console.WriteLine($"  Final Pack Size   : {Hashing.FormatBytes(res.FinalPackageBytes)} ({(res.TotalRawBytes > 0 ? (double)res.FinalPackageBytes / res.TotalRawBytes * 100 : 0):F1}% of raw)");
+        Console.WriteLine($"  Reused From Online: {res.SkippedByDonorCount} files ({Hashing.FormatBytes(res.SkippedByDonorBytes)})");
+        Console.WriteLine($"  Skipped Optional  : {res.SkippedOptionalCount} files ({Hashing.FormatBytes(res.SkippedOptionalBytes)})");
+        Console.WriteLine($"  Elapsed           : {res.ElapsedSeconds}s");
+        return 0;
+    }
+
+    private static async Task<int> CmdDiffPackAsync(string[] args)
+    {
+        var map = ParseArgs(args);
+        string fromPath = RequireArg(map, "from");
+        string toPath = RequireArg(map, "to");
+        string outPack = RequireArg(map, "out");
+        string? customVer = OptionalArg(map, "custom-version");
+        string? packDesc = OptionalArg(map, "pack-desc");
+        string? srcRecipe = OptionalArg(map, "from-recipe");
+        string? dstRecipe = OptionalArg(map, "to-recipe");
+        bool includeInf = HasFlag(map, "include-infantry");
+        string levelStr = OptionalArg(map, "level") ?? "fastest";
+        string splitSpec = OptionalArg(map, "split-size") ?? "auto";
+        long maxVolumeBytes = FileSystemHelper.ParseSplitSize(splitSpec, outPack);
+
+        CompressionLevel level = levelStr.ToLowerInvariant() switch
+        {
+            "none" => CompressionLevel.NoCompression,
+            "optimal" => CompressionLevel.Optimal,
+            "smallest" => CompressionLevel.SmallestSize,
+            _ => CompressionLevel.Fastest
+        };
+
+        Console.WriteLine($"[diff-pack] From: {fromPath}");
+        Console.WriteLine($"[diff-pack] To  : {toPath}");
+        if (maxVolumeBytes > 0)
+            Console.WriteLine($"[diff-pack] Split Volume Limit: {Hashing.FormatBytes(maxVolumeBytes)}");
+        var res = await WopDeltaEngine.BuildDeltaPackageAsync(
+            fromPath,
+            toPath,
+            outPack,
+            customTargetVersionText: customVer,
+            customDescription: packDesc,
+            sourceRecipeOverridePath: srcRecipe,
+            targetRecipeOverridePath: dstRecipe,
+            includeOptionalInfantry: includeInf,
+            compressionLevel: level,
+            maxVolumeBytes: maxVolumeBytes,
+            progress: CreateConsoleProgress());
+
+        Console.WriteLine("\nWOP Delta Pack Complete:");
+        Console.WriteLine($"  Output Package    : {res.OutputPath}");
+        if (res.VolumeCount > 1)
+        {
+            Console.WriteLine($"  Split Volumes     : {res.VolumeCount} volume(s)");
+            foreach (string v in res.OutputVolumePaths)
+                Console.WriteLine($"    - {Path.GetFileName(v)} ({Hashing.FormatBytes(new FileInfo(v).Length)})");
+        }
+        Console.WriteLine($"  Transition        : {res.SourceWopVersion} -> {res.TargetWopVersion}");
+        Console.WriteLine($"  Unchanged         : {res.UnchangedCount} files ({Hashing.FormatBytes(res.UnchangedBytes)})");
+        Console.WriteLine($"  Added             : {res.AddedCount} files ({Hashing.FormatBytes(res.AddedBytes)})");
+        Console.WriteLine($"  Modified          : {res.ModifiedCount} files ({Hashing.FormatBytes(res.ModifiedBytes)})");
+        Console.WriteLine($"  Deleted (Cleanup) : {res.DeletedCount} files");
+        Console.WriteLine($"  Packed Objects    : {res.PackedUniqueObjects} unique ({Hashing.FormatBytes(res.TotalRawPackedBytes)} raw)");
+        Console.WriteLine($"  Final Pack Size   : {Hashing.FormatBytes(res.FinalPackageBytes)}");
+        if (res.UnbackedTargetDiffCount > 0)
+            Console.WriteLine($"  Note              : {res.UnbackedTargetDiffCount} file(s) not inside target .wtpack (will resolve from online WT donor if needed).");
+        Console.WriteLine($"  Elapsed           : {res.ElapsedSeconds}s");
+        return 0;
+    }
+
+    private static async Task<int> CmdSplitPackAsync(string[] args)
+    {
+        var map = ParseArgs(args);
+        string inPath = RequireArg(map, "in");
+        string outPath = RequireArg(map, "out");
+        string splitSpec = OptionalArg(map, "split-size") ?? "fat32";
+        long maxVolumeBytes = FileSystemHelper.ParseSplitSize(splitSpec, outPath);
+        if (maxVolumeBytes <= 0)
+            throw new ArgumentException("split-pack 需要有效的分卷大小（例如 --split-size 3800M 或 fat32 或 1900M）。合并单文件请使用 merge-pack。");
+
+        Console.WriteLine($"[split-pack] Input      : {inPath}");
+        Console.WriteLine($"[split-pack] Output Base: {outPath}");
+        Console.WriteLine($"[split-pack] Split Size : {Hashing.FormatBytes(maxVolumeBytes)}");
+
+        var res = await WtPackVolumeTools.ConvertOrSplitAsync(
+            inPath,
+            outPath,
+            maxVolumeBytes: maxVolumeBytes,
+            keepSingleVolumePlainName: false,
+            progress: CreateConsoleProgress());
+
+        Console.WriteLine($"\nSplit Complete ({res.ElapsedSeconds}s):");
+        Console.WriteLine($"  Primary Volume    : {res.PrimaryOutputPath}");
+        Console.WriteLine($"  Total Size        : {Hashing.FormatBytes(res.TotalBytes)} ({res.OutputVolumeCount} volume(s))");
+        foreach (string v in res.OutputVolumePaths)
+            Console.WriteLine($"    - {Path.GetFileName(v)} ({Hashing.FormatBytes(new FileInfo(v).Length)})");
+        return 0;
+    }
+
+    private static async Task<int> CmdMergePackAsync(string[] args)
+    {
+        var map = ParseArgs(args);
+        string inPath = RequireArg(map, "in");
+        string outPath = RequireArg(map, "out");
+
+        Console.WriteLine($"[merge-pack] Input : {inPath}");
+        Console.WriteLine($"[merge-pack] Output: {outPath}");
+
+        var res = await WtPackVolumeTools.ConvertOrSplitAsync(
+            inPath,
+            outPath,
+            maxVolumeBytes: 0,
+            keepSingleVolumePlainName: true,
+            progress: CreateConsoleProgress());
+
+        Console.WriteLine($"\nMerge Complete ({res.ElapsedSeconds}s):");
+        Console.WriteLine($"  Output Package    : {res.PrimaryOutputPath}");
+        Console.WriteLine($"  Total Size        : {Hashing.FormatBytes(res.TotalBytes)} (from {res.InputVolumeCount} volume(s))");
+        return 0;
+    }
+
+    private static async Task<int> CmdApplyPatchAsync(string[] args)
+    {
+        var map = ParseArgs(args);
+        string currentWop = RequireArg(map, "wop");
+        string patchPath = RequireArg(map, "patch");
+        string targetDir = OptionalArg(map, "target") ?? currentWop;
+        var extraDonors = MultiArg(map, "donor");
+        bool includeInf = HasFlag(map, "include-infantry");
+        bool forceCopy = HasFlag(map, "copy");
+        bool dryRun = HasFlag(map, "dry-run");
+
+        using var deltaPack = WtPackReader.Open(patchPath);
+        var donorPool = new DonorPool();
+        Console.WriteLine($"[apply-patch] Indexing current WOP: {currentWop}");
+        await donorPool.AddDonorDirectoryAsync(currentWop, label: "current_wop", progress: CreateConsoleProgress());
+        foreach (string d in extraDonors)
+        {
+            Console.WriteLine($"[apply-patch] Indexing extra donor: {d}");
+            await donorPool.AddDonorDirectoryAsync(d, progress: CreateConsoleProgress());
+        }
+
+        var plan = WopDeltaEngine.BuildMigrationPlan(
+            deltaPack, donorPool, currentWop, targetDir,
+            includeOptionalInfantry: includeInf, forceCopy: forceCopy);
+
+        Console.WriteLine("\nWOP Migration Plan:");
+        Console.WriteLine($"  Mode              : {(plan.IsInPlace ? "IN-PLACE (直接原地更迭)" : $"SIDE-BY-SIDE -> {plan.TargetDirectory}")}");
+        Console.WriteLine($"  Transition        : {plan.ExpectedSourceVersion ?? "any"} -> {plan.TargetWopVersion}");
+        Console.WriteLine($"  Keep Unchanged    : {plan.KeepInPlaceCount}");
+        Console.WriteLine($"  Reuse Hardlink    : {plan.ReuseHardlinkCount} ({Hashing.FormatBytes(plan.ReuseHardlinkBytes)})");
+        Console.WriteLine($"  Reuse Copy        : {plan.ReuseCopyCount} ({Hashing.FormatBytes(plan.ReuseCopyBytes)})");
+        Console.WriteLine($"  Extract From Patch: {plan.ExtractCount} ({Hashing.FormatBytes(plan.ExtractBytes)})");
+        Console.WriteLine($"  Delete Obsolete   : {plan.FilesToDelete.Count}");
+        Console.WriteLine($"  Skip Optional     : {plan.SkipOptionalCount}");
+        Console.WriteLine($"  Unresolved Missing: {plan.MissingCount} ({Hashing.FormatBytes(plan.MissingBytes)})");
+
+        if (dryRun) return plan.MissingCount == 0 ? 0 : 3;
+
+        var res = await WopDeltaEngine.ApplyMigrationAsync(plan, deltaPack, progress: CreateConsoleProgress());
+        Console.WriteLine($"\nWOP Migration Complete ({res.ElapsedSeconds}s) -> {res.TargetDirectory}");
+        Console.WriteLine($"  New Version: {res.TargetWopVersion} | Kept: {res.KeptUnchangedCount} | Hardlinked: {res.HardlinkedCount} | Extracted: {res.ExtractedCount} | Deleted: {res.DeletedCount}");
+        return 0;
+    }
+
+    private static async Task<int> CmdPlanOrSynthesizeAsync(string[] args, bool execute)
+    {
+        var map = ParseArgs(args);
+        var donors = MultiArg(map, "donor");
+        string? packPath = OptionalArg(map, "pack");
+        string? recipePath = OptionalArg(map, "recipe");
+        string targetDir = RequireArg(map, "target");
+        var reuseMode = ParseReuseMode(OptionalArg(map, "reuse-mode"));
+        bool includeInfantry = HasFlag(map, "include-infantry");
+        bool forceCopy = HasFlag(map, "copy");
+        bool repair = HasFlag(map, "repair");
+        bool overwriteConfig = HasFlag(map, "overwrite-config");
+        string? cachePath = OptionalArg(map, "cache");
+
+        using IObjectProvider provider = !string.IsNullOrEmpty(packPath)
+            ? WtPackReader.Open(packPath)
+            : NullObjectProvider.Instance;
+
+        // If user passes a WOP upgrade/downgrade delta .wtpack directly to plan/synthesize, handle seamlessly!
+        if (provider is WtPackReader deltaReader && deltaReader.PackKind == PackKind.WopDeltaPatch && !repair)
+        {
+            var deltaPool = new DonorPool();
+            bool targetHasWop = Directory.Exists(Path.Combine(targetDir, "client"));
+            if (targetHasWop)
+            {
+                Console.WriteLine($"[upgrade] Indexing existing target WOP for in-place upgrade/downgrade: {targetDir}");
+                await deltaPool.AddDonorDirectoryAsync(targetDir, label: "target_wop", progress: CreateConsoleProgress());
+            }
+            foreach (string d in donors)
+            {
+                if (Path.GetFullPath(d).Equals(Path.GetFullPath(targetDir), StringComparison.OrdinalIgnoreCase)) continue;
+                Console.WriteLine($"[donor] Scanning: {d}");
+                await deltaPool.AddDonorDirectoryAsync(d, cacheFilePath: cachePath, progress: CreateConsoleProgress());
+            }
+
+            string baseWop = targetHasWop ? targetDir : (donors.FirstOrDefault() ?? targetDir);
+            var mPlan = WopDeltaEngine.BuildMigrationPlan(
+                deltaReader, deltaPool, baseWop, targetDir,
+                includeOptionalInfantry: includeInfantry,
+                forceCopy: forceCopy,
+                overwriteUserInit: overwriteConfig);
+
+            Console.WriteLine("\nWOP Upgrade / Downgrade Plan (Auto-detected Delta Pack):");
+            Console.WriteLine($"  Mode              : {(mPlan.IsInPlace ? "IN-PLACE (原地更迭)" : $"SIDE-BY-SIDE -> {mPlan.TargetDirectory}")}");
+            Console.WriteLine($"  Transition        : {mPlan.ExpectedSourceVersion ?? "any"} -> {mPlan.TargetWopVersion}");
+            Console.WriteLine($"  Keep Unchanged    : {mPlan.KeepInPlaceCount}");
+            Console.WriteLine($"  Reuse Hardlink    : {mPlan.ReuseHardlinkCount} ({Hashing.FormatBytes(mPlan.ReuseHardlinkBytes)})");
+            Console.WriteLine($"  Reuse Copy        : {mPlan.ReuseCopyCount} ({Hashing.FormatBytes(mPlan.ReuseCopyBytes)})");
+            Console.WriteLine($"  Extract From Patch: {mPlan.ExtractCount} ({Hashing.FormatBytes(mPlan.ExtractBytes)})");
+            Console.WriteLine($"  Delete Obsolete   : {mPlan.FilesToDelete.Count}");
+            Console.WriteLine($"  Skip Optional     : {mPlan.SkipOptionalCount}");
+            Console.WriteLine($"  Unresolved Missing: {mPlan.MissingCount} ({Hashing.FormatBytes(mPlan.MissingBytes)})");
+
+            if (!execute) return mPlan.MissingCount == 0 ? 0 : 3;
+
+            var mRes = await WopDeltaEngine.ApplyMigrationAsync(mPlan, deltaReader, progress: CreateConsoleProgress());
+            Console.WriteLine($"\nWOP Upgrade/Downgrade Complete ({mRes.ElapsedSeconds}s) -> {mRes.TargetDirectory}");
+            Console.WriteLine($"  Version: {mRes.TargetWopVersion} | Kept: {mRes.KeptUnchangedCount} | Hardlinked: {mRes.HardlinkedCount} | Extracted: {mRes.ExtractedCount} | Deleted: {mRes.DeletedCount}");
+
+            string smStr = OptionalArg(map, "save-mode") ?? "none";
+            var sm = ParseSaveMode(smStr);
+            if (sm != SaveTemplateMode.None)
+            {
+                var sr = SaveTemplateManager.InstallTemplate(mRes.TargetDirectory, sm, overwriteExisting: HasFlag(map, "overwrite-save"));
+                Console.WriteLine(sr.SkippedBecauseExists
+                    ? $"  [save] Save/{sr.AccountName} already exists; skipped."
+                    : $"  [save] Installed {sm} template into Save/{sr.AccountName} ({sr.FilesWritten} files).");
+            }
+            return 0;
+        }
+
+        RecipeDocument recipe;
+        if (!string.IsNullOrEmpty(recipePath))
+        {
+            recipe = RecipeSerializer.LoadAny(recipePath);
+        }
+        else
+        {
+            var embedded = provider.GetEmbeddedRecipes();
+            if (embedded.Count == 0)
+                throw new ArgumentException("Provide --recipe or a --pack containing an embedded recipe.");
+            recipe = embedded[0];
+        }
+
+        var donorPool = new DonorPool();
+        foreach (string d in donors)
+        {
+            Console.WriteLine($"[donor] Scanning: {d}");
+            await donorPool.AddDonorDirectoryAsync(d, cacheFilePath: cachePath, progress: CreateConsoleProgress());
+        }
+
+        ISet<string>? onlyPaths = null;
+        if (repair && Directory.Exists(targetDir))
+        {
+            Console.WriteLine($"[repair] Running quick verification on existing target: {targetDir}");
+            var vr = await Verifier.VerifyDirectoryAsync(recipe, targetDir, VerifyMode.Quick, progress: CreateConsoleProgress());
+            onlyPaths = vr.Items
+                .Where(i => i.Status is VerifyStatus.Missing or VerifyStatus.SizeMismatch or VerifyStatus.HashMismatch
+                    || (includeInfantry && i.Status == VerifyStatus.OptionalMissing))
+                .Select(i => i.RelPath)
+                .ToHashSet(StringComparer.OrdinalIgnoreCase);
+
+            Console.WriteLine($"[repair] Found {onlyPaths.Count} file(s) needing repair.");
+            if (onlyPaths.Count == 0)
+            {
+                Console.WriteLine("[repair] Installation is already healthy. Nothing to do.");
+                return 0;
+            }
+        }
+
+        var plan = Synthesizer.BuildPlan(
+            recipe,
+            donorPool,
+            provider,
+            targetDir,
+            reuseMode: reuseMode,
+            includeOptionalInfantry: includeInfantry,
+            forceCopy: forceCopy,
+            overwriteExistingUserInit: overwriteConfig,
+            onlyPaths: onlyPaths);
+
+        Console.WriteLine("\nSynthesis Plan:");
+        Console.WriteLine($"  Target WOP        : {plan.WopVersion} ({plan.RecipeId})");
+        Console.WriteLine($"  Reuse Strategy    : {plan.ReuseMode}");
+        Console.WriteLine($"  Output Directory  : {plan.TargetDirectory}");
+        Console.WriteLine($"  Reuse Hardlink    : {plan.HardlinkCount,6} files ({Hashing.FormatBytes(plan.HardlinkBytes),10}) [0 extra disk space]");
+        Console.WriteLine($"  Reuse Copy        : {plan.CopyCount,6} files ({Hashing.FormatBytes(plan.CopyBytes),10})");
+        Console.WriteLine($"  Content-Recovered : {plan.ContentRecoveredCount,6} files ({Hashing.FormatBytes(plan.ContentRecoveredBytes),10}) [cross-path match]");
+        Console.WriteLine($"  Extract From Pack : {plan.ExtractCount,6} files ({Hashing.FormatBytes(plan.ExtractBytes),10})");
+        if (plan.CompatFallbackToDonorCount > 0)
+            Console.WriteLine($"  Compat Fallback   : {plan.CompatFallbackToDonorCount,6} non-model files fell back to exact online donor (pack was built in SmallerSize mode)");
+        Console.WriteLine($"  Skip Optional DLC : {plan.SkipOptionalCount,6} files ({Hashing.FormatBytes(plan.SkipOptionalBytes),10})");
+        Console.WriteLine($"  Keep User Init    : {plan.KeepUserInitCount,6} files");
+        Console.WriteLine($"  Unresolved Missing: {plan.MissingCount,6} files ({Hashing.FormatBytes(plan.MissingBytes),10})");
+        Console.WriteLine($"  Extra Disk Needed : {Hashing.FormatBytes(plan.EstimatedDiskBytesNeeded)}");
+
+        if (!execute) return plan.MissingCount == 0 ? 0 : 3;
+
+        Console.WriteLine("\n[synthesize] Executing plan...");
+        var res = await Synthesizer.ExecuteAsync(plan, provider, progress: CreateConsoleProgress());
+        Console.WriteLine($"\nSynthesis Complete ({res.ElapsedSeconds}s) -> {res.TargetDirectory}");
+        Console.WriteLine($"  Hardlinked: {res.HardlinkedCount} | Copied: {res.CopiedCount} | Extracted: {res.ExtractedCount} | Skipped Optional: {res.SkippedOptionalCount}");
+
+        string saveModeStr = OptionalArg(map, "save-mode") ?? "none";
+        var saveMode = ParseSaveMode(saveModeStr);
+        if (saveMode != SaveTemplateMode.None)
+        {
+            var saveRes = SaveTemplateManager.InstallTemplate(
+                res.TargetDirectory,
+                saveMode,
+                overwriteExisting: HasFlag(map, "overwrite-save"));
+            if (saveRes.SkippedBecauseExists)
+                Console.WriteLine($"  [save] Save/{saveRes.AccountName} already exists; skipped (pass --overwrite-save to replace).");
+            else
+                Console.WriteLine($"  [save] Installed {saveMode} template into Save/{saveRes.AccountName} ({saveRes.FilesWritten} files, login: {saveRes.AccountName}/{saveRes.AccountName}).");
+        }
+        return 0;
+    }
+
+    private static SaveTemplateMode ParseSaveMode(string s) => s.ToLowerInvariant() switch
+    {
+        "empty" or "starter" => SaveTemplateMode.StarterEmpty,
+        "full" or "unlock" or "all" => SaveTemplateMode.FullUnlock,
+        _ => SaveTemplateMode.None
+    };
+
+    private static int CmdInitSave(string[] args)
+    {
+        var map = ParseArgs(args);
+        string targetDir = RequireArg(map, "target");
+        string modeStr = RequireArg(map, "mode");
+        bool overwrite = HasFlag(map, "overwrite");
+        var mode = ParseSaveMode(modeStr);
+        if (mode == SaveTemplateMode.None)
+            throw new ArgumentException("Specify --mode empty or --mode full.");
+
+        var res = SaveTemplateManager.InstallTemplate(targetDir, mode, overwriteExisting: overwrite);
+        if (res.SkippedBecauseExists)
+        {
+            Console.WriteLine($"[init-save] Save/{res.AccountName} already exists in {res.TargetWopDir}. Pass --overwrite to replace.");
+            return 5;
+        }
+        Console.WriteLine($"[init-save] Created {res.Mode} save in {res.TargetWopDir}\\Save\\{res.AccountName} ({res.FilesWritten} files; login: {res.AccountName} / {res.AccountName}).");
+        return 0;
+    }
+
+    private static async Task<int> CmdVerifyAsync(string[] args)
+    {
+        var map = ParseArgs(args);
+        string recipePath = RequireArg(map, "recipe");
+        string targetDir = RequireArg(map, "target");
+        string modeStr = OptionalArg(map, "mode") ?? "quick";
+        bool strictUser = HasFlag(map, "strict-user");
+        string? outJson = OptionalArg(map, "out-json");
+
+        VerifyMode mode = modeStr.Equals("full", StringComparison.OrdinalIgnoreCase)
+            ? VerifyMode.FullSha256
+            : VerifyMode.Quick;
+
+        var recipe = RecipeSerializer.LoadAny(recipePath);
+        Console.WriteLine($"[verify] Target: {targetDir}");
+        Console.WriteLine($"[verify] Recipe: {recipe.WopVersion} ({recipe.Files.Count} files) | Mode: {mode}");
+
+        var report = await Verifier.VerifyDirectoryAsync(
+            recipe,
+            targetDir,
+            mode: mode,
+            strictUserInit: strictUser,
+            progress: CreateConsoleProgress());
+
+        Console.WriteLine($"\nVerification Result ({report.ElapsedSeconds}s): {(report.IsHealthy ? "HEALTHY (PASS)" : "ISSUES FOUND")}");
+        Console.WriteLine($"  PASS             : {report.PassCount}");
+        Console.WriteLine($"  USER_DATA_SKIP   : {report.UserDataSkippedCount}");
+        Console.WriteLine($"  OPTIONAL_MISSING : {report.OptionalMissingCount}");
+        Console.WriteLine($"  PROBLEMS         : {report.ProblemCount}");
+
+        foreach (var bad in report.Items
+            .Where(i => i.Status is VerifyStatus.Missing or VerifyStatus.SizeMismatch or VerifyStatus.HashMismatch)
+            .Take(30))
+        {
+            Console.WriteLine($"    [{bad.Status,-13}] {bad.RelPath}");
+        }
+
+        if (!string.IsNullOrEmpty(outJson))
+        {
+            Directory.CreateDirectory(Path.GetDirectoryName(Path.GetFullPath(outJson))!);
+            File.WriteAllText(outJson, JsonSerializer.Serialize(report, RecipeSerializer.JsonOptions), new UTF8Encoding(false));
+            Console.WriteLine($"  Report written -> {Path.GetFullPath(outJson)}");
+        }
+
+        return report.IsHealthy ? 0 : 4;
+    }
+
+    private static int CmdShaExport(string[] args)
+    {
+        var map = ParseArgs(args);
+        string recipePath = RequireArg(map, "recipe");
+        string outPath = RequireArg(map, "out");
+        bool includeOpt = !HasFlag(map, "exclude-optional");
+
+        var recipe = RecipeSerializer.LoadAny(recipePath);
+        RecipeSerializer.ExportSha256SumFile(recipe, outPath, includeOpt);
+        Console.WriteLine($"[sha-export] Exported SHA-256 manifest -> {Path.GetFullPath(outPath)}");
+        return 0;
+    }
+
+    private static int CmdInspectPack(string[] args)
+    {
+        var map = ParseArgs(args);
+        string packPath = RequireArg(map, "pack");
+        using var reader = WtPackReader.Open(packPath);
+
+        Console.WriteLine($"Package      : {reader.PackagePath}");
+        Console.WriteLine($"Backing Kind : {reader.BackingKind} ({reader.VolumeCount} volume(s))");
+        if (!string.IsNullOrEmpty(reader.SourceDescriptor.InnerZipEntryName))
+            Console.WriteLine($"ZIP Entry    : {reader.SourceDescriptor.InnerZipEntryName}");
+        if (reader.VolumeCount > 1)
+        {
+            foreach (var seg in reader.SourceDescriptor.Segments)
+                Console.WriteLine($"  [vol] {Path.GetFileName(seg.FilePath)} ({Hashing.FormatBytes(seg.Length)})");
+        }
+        Console.WriteLine($"Pack Kind    : {reader.PackKind}");
+        Console.WriteLine($"Logical Size : {Hashing.FormatBytes(reader.PackageFileSize)}");
+        Console.WriteLine($"Reuse Mode   : {reader.PackReuseMode}");
+        if (!string.IsNullOrEmpty(reader.SourceWopVersion))
+            Console.WriteLine($"Source WOP   : {reader.SourceWopVersion} ({reader.SourceRecipeId})");
+        if (reader.DeletedPaths.Count > 0)
+            Console.WriteLine($"Deleted Paths: {reader.DeletedPaths.Count}");
+        Console.WriteLine($"Created UTC  : {reader.CreatedAtUtc}");
+        Console.WriteLine($"Description  : {reader.Description}");
+        Console.WriteLine($"CAS Objects  : {reader.ObjectCount}");
+        Console.WriteLine($"Recipes ({reader.GetEmbeddedRecipes().Count}):");
+        foreach (var r in reader.GetEmbeddedRecipes())
+        {
+            Console.WriteLine($"  - {r.RecipeId} | {r.WopVersion} | Engine {r.EngineVersion} | {r.Files.Count} files ({Hashing.FormatBytes(r.TotalBytes)})");
+        }
+        return 0;
+    }
+
+    private static async Task<int> CmdMatrixAsync(string[] args)
+    {
+        var map = ParseArgs(args);
+        var recipePaths = MultiArg(map, "recipe");
+        var donorPaths = MultiArg(map, "donor");
+        if (recipePaths.Count == 0 || donorPaths.Count == 0)
+            throw new ArgumentException("Provide at least one --recipe and one --donor.");
+
+        var recipes = recipePaths.Select(RecipeSerializer.LoadAny).ToList();
+        var pools = new List<DonorPool>();
+        foreach (string d in donorPaths)
+        {
+            var pool = new DonorPool();
+            await pool.AddDonorDirectoryAsync(d, progress: CreateConsoleProgress());
+            pools.Add(pool);
+        }
+
+        Console.WriteLine("\nMulti-Version Coverage Matrix (Excluding Optional Infantry):");
+        Console.WriteLine($"{"WOP Recipe",-26} | {"Online Donor",-24} | {"Reusable",-14} | {"Delta Raw",-12} | {"Delta Files",11}");
+        Console.WriteLine(new string('-', 98));
+        foreach (var r in recipes)
+        {
+            foreach (var p in pools)
+            {
+                var plan = Synthesizer.BuildPlan(r, p, NullObjectProvider.Instance, targetDirectory: "C:\\_matrix_dummy", includeOptionalInfantry: false);
+                var src = p.Sources[0];
+                string donorLabel = $"{src.Label} ({src.DetectedVersion ?? "?"})";
+                long reusable = plan.HardlinkBytes + plan.CopyBytes;
+                Console.WriteLine($"{r.WopVersion,-26} | {donorLabel,-24} | {Hashing.FormatBytes(reusable),-14} | {Hashing.FormatBytes(plan.MissingBytes),-12} | {plan.MissingCount,11}");
+            }
+        }
+        return 0;
+    }
+
+    private static int CmdDiscover()
+    {
+        var dirs = DonorPool.AutoDiscoverWarThunderDirectories();
+        Console.WriteLine($"Discovered {dirs.Count} War Thunder installation(s):");
+        foreach (string d in dirs)
+        {
+            string ver = DonorPool.DetectClientVersion(d) ?? "unknown";
+            Console.WriteLine($"  - {d} (version: {ver})");
+        }
+        return 0;
+    }
+}

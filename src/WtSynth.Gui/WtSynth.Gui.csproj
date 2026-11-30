@@ -1,0 +1,26 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net8.0-windows</TargetFramework>
+    <UseWPF>true</UseWPF>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <LangVersion>latest</LangVersion>
+    <AssemblyName>WtSynth</AssemblyName>
+    <Version>1.0.0</Version>
+    <Authors>OhmDazzle</Authors>
+    <Company>OhmDazzle</Company>
+    <Copyright>Copyright © 2026 OhmDazzle</Copyright>
+    <RepositoryUrl>https://github.com/Ohmdazz1e/WT_Synth</RepositoryUrl>
+    <Product>WtSynth — 战争雷霆离线版多版本合成与校验工具</Product>
+    <Description>WOP 多版本离线合成、升级/降级与 SHA-256 完整性校验工具</Description>
+    <IncludeNativeLibrariesForSelfExtract>true</IncludeNativeLibrariesForSelfExtract>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\WtSynth.Core\WtSynth.Core.csproj" />
+  </ItemGroup>
+  <ItemGroup>
+    <EmbeddedResource Include="..\..\recipes\*.wtrecipe.br" LinkBase="BuiltinRecipes" Condition="Exists('..\..\recipes')" />
+    <EmbeddedResource Include="..\..\save_templates\*.zip" LinkBase="SaveTemplates" Condition="Exists('..\..\save_templates')" />
+  </ItemGroup>
+</Project>

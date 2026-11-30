@@ -1,0 +1,27 @@
+# .NET build & IDE artifacts
+bin/
+obj/
+.vs/
+*.user
+*.suo
+*.cache
+*.log
+
+# Local sandbox / NuGet runtime caches
+.appdata/
+.dotnet_home/
+src/*/NuGet/
+
+# Published outputs, donor cache & large pack archives
+dist/
+cache/
+*.wtpack
+*.wtpack.*
+*.exe
+*.dll
+*.pdb
+
+# OS generated files
+Thumbs.db
+Desktop.ini
+.DS_Store
