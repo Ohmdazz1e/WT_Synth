@@ -1,0 +1,152 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="WtSynth 是面向 Windows 的战争雷霆离线版工具。复用本地游戏文件，合成、校验、修复或更迭 WOP 安装。">
+  <meta name="theme-color" content="#0d1413">
+  <title>WtSynth · 战争雷霆离线版合成与校验</title>
+  <link rel="icon" href="./icon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="./styles.css">
+  <script src="./site.js" defer></script>
+</head>
+<body>
+  <a class="skip-link" href="#main">跳到正文</a>
+  <header class="site-header">
+    <div class="wrap header-inner">
+      <a class="brand" href="./" aria-label="WtSynth 首页"><span class="mark" aria-hidden="true"></span>WtSynth</a>
+      <nav aria-label="网站导航">
+        <a href="#features">功能</a>
+        <a href="#start">使用指南</a>
+        <a href="#faq">常见问题</a>
+      </nav>
+      <a class="repo-link" href="https://github.com/Ohmdazz1e/WT_Synth">GitHub 源码</a>
+    </div>
+  </header>
+
+  <main id="main">
+    <section class="hero" aria-labelledby="hero-title">
+      <div class="wrap hero-inner">
+        <div class="hero-copy">
+          <p class="eyebrow"><span class="eyebrow-line" aria-hidden="true"></span> WAR THUNDER OFFLINE</p>
+          <h1 id="hero-title">复用已有游戏文件，<br class="hero-break"><em>合成 WOP 离线版</em></h1>
+          <p class="hero-description">WtSynth 是一个 Windows 工具。它结合本地战雷安装与 <code>.wtpack</code> 补丁包，合成、校验和修复战争雷霆离线版。</p>
+          <div class="hero-actions">
+            <a class="button primary" href="https://github.com/Ohmdazz1e/WT_Synth/releases/latest">下载 WtSynth</a>
+            <a class="button secondary" href="#start">查看合成步骤</a>
+          </div>
+          <ul class="hero-meta" aria-label="系统和内置配方">
+            <li>Windows x64</li><li>.NET 8</li><li>内置 WOP 0.9.5 配方</li>
+          </ul>
+        </div>
+
+        <div class="plan-card" id="plan-card" data-mode="smaller">
+          <div class="plan-heading">
+            <p>合成预演</p><span>策略示意</span>
+          </div>
+          <div class="plan-content">
+            <div class="mode-picker" role="group" aria-label="切换复用策略示意">
+              <button type="button" data-mode="smaller" aria-pressed="true">更小体积</button>
+              <button type="button" data-mode="compat" aria-pressed="false">更好兼容</button>
+              <button type="button" data-mode="absolute" aria-pressed="false">全量独立</button>
+            </div>
+            <div class="inputs" aria-hidden="true">
+              <div class="input local-input">
+                <span class="file-icon drive-icon"></span>
+                <div><strong>本地安装</strong><small>Steam / Gaijin</small></div>
+              </div>
+              <div class="input pack-input">
+                <span class="file-icon pack-icon"></span>
+                <div><strong>合成补丁</strong><small>.wtpack</small></div>
+              </div>
+            </div>
+            <div class="flow" aria-hidden="true"><span></span></div>
+            <div class="plan-output">
+              <span class="folder-icon" aria-hidden="true"></span>
+              <div><strong>WOP 离线安装</strong><small>目标目录</small></div>
+            </div>
+            <p class="mode-description" id="mode-description" aria-live="polite">优先复用匹配的本地文件，补丁包提供其余所需文件。</p>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section class="section features" id="features" aria-labelledby="features-title">
+      <div class="wrap">
+        <p class="eyebrow">功能</p>
+        <h2 id="features-title">安装、校验和版本更迭</h2>
+        <div class="feature-grid">
+          <article class="feature">
+            <span class="feature-icon reuse-icon" aria-hidden="true"></span>
+            <h3>多来源复用</h3>
+            <p>从一个或多个本地安装查找可用文件。同一 NTFS 卷上可用硬链接复用，跨卷时可复制。</p>
+          </article>
+          <article class="feature">
+            <span class="feature-icon verify-icon" aria-hidden="true"></span>
+            <h3>校验与修复</h3>
+            <p>选择快速抽样或完整 SHA-256 校验，定位缺失和损坏文件，再按校验结果定向修复。</p>
+          </article>
+          <article class="feature">
+            <span class="feature-icon delta-icon" aria-hidden="true"></span>
+            <h3>版本升降级</h3>
+            <p>制作和应用双向差分补丁，支持原地更迭或输出到新目录，可按需备份和继承存档。</p>
+          </article>
+        </div>
+      </div>
+    </section>
+
+    <section class="section start" id="start" aria-labelledby="start-title">
+      <div class="wrap start-grid">
+        <div>
+          <p class="eyebrow">使用指南</p>
+          <h2 id="start-title">三步合成 WOP</h2>
+          <ol class="steps">
+            <li><h3>准备工具和补丁</h3><p>从 GitHub Releases 下载图形界面 <code>WtSynth.exe</code>，并准备目标版本对应的 <code>.wtpack</code> 补丁包。</p></li>
+            <li><h3>选择素材和目标目录</h3><p>打开 WtSynth，选择补丁包及本地战雷安装目录。使用分卷时，保持各卷在同一文件夹并选择首卷。</p></li>
+            <li><h3>预演，然后合成</h3><p>点击「预演方案」，核对输出位置和缺失文件。确认方案后开始合成。</p></li>
+          </ol>
+        </div>
+        <aside class="code-card" aria-labelledby="cli-title">
+          <div class="code-heading">
+            <h3 id="cli-title">命令行预演</h3>
+            <button class="copy-button" type="button" id="copy-command" hidden>复制命令</button>
+          </div>
+          <pre><code id="command">.\wt-synth.exe plan `
+  --donor "D:\Games\War Thunder" `
+  --pack ".\WOP_0.9.5_OfflinePatch.wtpack" `
+  --target "D:\Games\WOP_0.9.5"</code></pre>
+          <div class="code-notes">
+            <p>替换示例中的路径后，在 PowerShell 运行。</p>
+            <p id="copy-status" class="copy-status" role="status"></p>
+            <a href="https://github.com/Ohmdazz1e/WT_Synth#常用开发端命令wt-synthexe">查看 CLI 文档</a>
+          </div>
+        </aside>
+      </div>
+    </section>
+
+    <section class="section faq" id="faq" aria-labelledby="faq-title">
+      <div class="wrap faq-grid">
+        <div><p class="eyebrow">使用前</p><h2 id="faq-title">常见问题</h2></div>
+        <div class="questions">
+          <details><summary>下载 WtSynth 时会一起下载游戏文件吗？</summary><p>GitHub Releases 提供 WtSynth 图形界面和命令行工具。WOP 合成需要另行准备补丁包。常规合成包还需要本地战雷安装作为素材，全量独立包可单独使用。</p></details>
+          <details><summary>分卷补丁需要先合并吗？</summary><p>可以直接打开 <code>.wtpack.001</code>。将同一套分卷放在同一文件夹即可，WtSynth 会按需读取各卷。</p></details>
+          <details><summary>双击 WtSynth 后提示缺少运行环境怎么办？</summary><p>安装微软提供的 <a href="https://dotnet.microsoft.com/zh-cn/download/dotnet/8.0">.NET 8 桌面运行时（Windows x64）</a>，然后重新打开 <code>WtSynth.exe</code>。</p></details>
+          <details><summary>可以自己制作补丁包吗？</summary><p>可以。在图形界面打开「制作补丁包」，或使用 CLI 的 <code>pack</code> 和 <code>diff-pack</code> 命令。可按目标选择较小包体、较好兼容性或全量独立。</p></details>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="site-footer">
+    <div class="wrap footer-inner">
+      <a class="brand" href="./" aria-label="WtSynth 首页"><span class="mark" aria-hidden="true"></span>WtSynth</a>
+      <p>面向 WOP 的开源工具</p>
+      <div class="footer-links">
+        <a href="https://github.com/Ohmdazz1e/WT_Synth/releases">发行版本</a>
+        <a href="https://github.com/Ohmdazz1e/WT_Synth/issues">问题反馈</a>
+        <a href="https://github.com/Ohmdazz1e/WT_Synth/blob/main/LICENSE">MIT 许可</a>
+      </div>
+    </div>
+  </footer>
+</body>
+</html>
