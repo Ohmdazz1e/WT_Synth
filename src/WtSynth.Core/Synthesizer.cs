@@ -36,7 +36,8 @@ public static class Synthesizer
         bool forceCopy = false,
         bool overwriteExistingUserInit = false,
         bool verifyDonorSha256 = false,
-        ISet<string>? onlyPaths = null)
+        ISet<string>? onlyPaths = null,
+        DiffRetentionSelection? diffSelection = null)
     {
         string targetFull = Path.GetFullPath(targetDirectory);
         string targetVol = Path.GetPathRoot(targetFull) ?? "";
@@ -66,6 +67,31 @@ public static class Synthesizer
             {
                 plan.Items.Add(new PlanItem { Entry = entry, Action = PlanAction.KeepExistingUserInit });
                 continue;
+            }
+
+            // 1b. Honor advanced diff file selection when overwriting/synthesizing
+            if (onlyPaths == null && diffSelection != null)
+            {
+                if (File.Exists(destPath) && diffSelection.IsKeptLocalByUserOrPattern(entry.RelPath))
+                {
+                    plan.Items.Add(new PlanItem { Entry = entry, Action = PlanAction.KeepExistingUserInit });
+                    continue;
+                }
+                if (!File.Exists(destPath) && entry.Role != FileRole.OptionalDlc && diffSelection.IsExcludedByUserOrPattern(entry.RelPath))
+                {
+                    plan.Items.Add(new PlanItem { Entry = entry, Action = PlanAction.SkipOptional });
+                    continue;
+                }
+            }
+
+            bool effectiveIncludeInfantry = includeOptionalInfantry
+                || (diffSelection?.ForceIncludeOptionalRelPaths.Contains(entry.RelPath) == true);
+            if (entry.Role == FileRole.OptionalDlc && diffSelection != null
+                && diffSelection.HasExplicitFileChoices
+                && !diffSelection.ForceIncludeOptionalRelPaths.Contains(entry.RelPath)
+                && diffSelection.ExcludedRelPaths.Contains(entry.RelPath))
+            {
+                effectiveIncludeInfantry = false;
             }
 
             bool hasProviderObj = provider.TryGetObjectInfo(entry.Sha256, out var objInfo) && objInfo != null;
@@ -136,7 +162,7 @@ public static class Synthesizer
             }
 
             // 4. Optional DLC missing (infantry) -> skip gracefully unless user explicitly required it
-            if (entry.Role == FileRole.OptionalDlc && !includeOptionalInfantry)
+            if (entry.Role == FileRole.OptionalDlc && !effectiveIncludeInfantry)
             {
                 plan.Items.Add(new PlanItem { Entry = entry, Action = PlanAction.SkipOptional });
                 continue;

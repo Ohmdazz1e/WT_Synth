@@ -1,4 +1,5 @@
 using System.IO.Compression;
+using System.Reflection;
 using System.Text;
 using System.Text.Json;
 using System.Text.RegularExpressions;
@@ -19,6 +20,8 @@ public sealed class DeltaPackBuildResult
     public int ModifiedCount { get; set; }
     public long ModifiedBytes { get; set; }
     public int DeletedCount { get; set; }
+    public int ExcludedByUserCount { get; set; }
+    public int KeptDeletedCount { get; set; }
     public int PackedUniqueObjects { get; set; }
     public long TotalRawPackedBytes { get; set; }
     public long FinalPackageBytes { get; set; }
@@ -37,6 +40,11 @@ public sealed class WopMigrationPlan
     public string TargetRecipeId { get; set; } = "";
     public List<PlanItem> FileItems { get; set; } = new();
     public List<string> FilesToDelete { get; set; } = new();
+    public List<(string RelPath, string SourceFullPath)> ExtraFilesToCarryOver { get; set; } = new();
+    public int KeptLocalOverrideCount { get; set; }
+    public int SkippedAddedCount { get; set; }
+    public int ExtraDeleteCount { get; set; }
+    public SaveInheritanceOptions? SaveOptions { get; set; }
 
     public int KeepInPlaceCount => FileItems.Count(i => i.Action == PlanAction.KeepExistingUserInit);
     public int ReuseHardlinkCount => FileItems.Count(i => i.Action == PlanAction.ReuseHardlink);
@@ -60,7 +68,9 @@ public sealed class WopMigrationResult
     public int CopiedCount { get; set; }
     public int ExtractedCount { get; set; }
     public int DeletedCount { get; set; }
+    public int CarriedOverExtraCount { get; set; }
     public int SkippedOptionalCount { get; set; }
+    public SaveInheritanceResult? SaveResult { get; set; }
     public double ElapsedSeconds { get; set; }
 }
 
@@ -115,6 +125,11 @@ public static class WopDeltaEngine
         bool includeOptionalInfantry = false,
         CompressionLevel compressionLevel = CompressionLevel.Fastest,
         long maxVolumeBytes = 0,
+        bool includePersonalSaves = false,
+        DiffRetentionSelection? diffSelection = null,
+        RecipeDocument? preloadedSourceRecipe = null,
+        RecipeDocument? preloadedTargetRecipe = null,
+        int maxParallelism = 0,
         IProgress<ProgressUpdate>? progress = null,
         CancellationToken ct = default)
     {
@@ -128,7 +143,11 @@ public static class WopDeltaEngine
         {
             // 1. Load source WOP recipe (supports directory, single .wtpack, split .wtpack.001, or Store .zip/.zip.001)
             RecipeDocument srcRecipe;
-            if (!Directory.Exists(sourceInputPath) && WtPackVolumeResolver.IsWtPackOrVolumePath(sourceInputPath) && WtPackVolumeResolver.Exists(sourceInputPath))
+            if (preloadedSourceRecipe != null)
+            {
+                srcRecipe = preloadedSourceRecipe;
+            }
+            else if (!Directory.Exists(sourceInputPath) && WtPackVolumeResolver.IsWtPackOrVolumePath(sourceInputPath) && WtPackVolumeResolver.Exists(sourceInputPath))
             {
                 srcPackReader = WtPackReader.Open(sourceInputPath);
                 srcRecipe = srcPackReader.GetEmbeddedRecipes().FirstOrDefault()
@@ -138,7 +157,12 @@ public static class WopDeltaEngine
             {
                 srcRecipe = !string.IsNullOrEmpty(sourceRecipeOverridePath) && File.Exists(sourceRecipeOverridePath)
                     ? RecipeSerializer.LoadAny(sourceRecipeOverridePath)
-                    : await RecipeSerializer.IngestOfflineDirectoryAsync(sourceInputPath, progress: progress, ct: ct);
+                    : await RecipeSerializer.IngestOfflineDirectoryAsync(
+                        sourceInputPath,
+                        includePersonalSaves: includePersonalSaves,
+                        maxParallelism: maxParallelism,
+                        progress: progress,
+                        ct: ct);
             }
             else
             {
@@ -150,15 +174,22 @@ public static class WopDeltaEngine
             if (!Directory.Exists(targetInputPath) && WtPackVolumeResolver.IsWtPackOrVolumePath(targetInputPath) && WtPackVolumeResolver.Exists(targetInputPath))
             {
                 dstPackReader = WtPackReader.Open(targetInputPath);
-                rawDstRecipe = dstPackReader.GetEmbeddedRecipes().FirstOrDefault()
+                rawDstRecipe = preloadedTargetRecipe
+                    ?? dstPackReader.GetEmbeddedRecipes().FirstOrDefault()
                     ?? throw new InvalidDataException($"Target .wtpack contains no embedded recipe: {targetInputPath}");
             }
             else if (Directory.Exists(targetInputPath))
             {
                 dstWopDir = Path.GetFullPath(targetInputPath);
-                rawDstRecipe = !string.IsNullOrEmpty(targetRecipeOverridePath) && File.Exists(targetRecipeOverridePath)
-                    ? RecipeSerializer.LoadAny(targetRecipeOverridePath)
-                    : await RecipeSerializer.IngestOfflineDirectoryAsync(dstWopDir, progress: progress, ct: ct);
+                rawDstRecipe = preloadedTargetRecipe
+                    ?? (!string.IsNullOrEmpty(targetRecipeOverridePath) && File.Exists(targetRecipeOverridePath)
+                        ? RecipeSerializer.LoadAny(targetRecipeOverridePath)
+                        : await RecipeSerializer.IngestOfflineDirectoryAsync(
+                            dstWopDir,
+                            includePersonalSaves: includePersonalSaves,
+                            maxParallelism: maxParallelism,
+                            progress: progress,
+                            ct: ct));
             }
             else
             {
@@ -167,7 +198,7 @@ public static class WopDeltaEngine
 
             var dstRecipe = ApplyCustomVersionMetadata(rawDstRecipe, customTargetVersionText, customDescription);
 
-            // 3. Diff source vs target recipes
+            // 3. Diff source vs target recipes (applying optional DiffRetentionSelection)
             var srcByPath = srcRecipe.Files.ToDictionary(f => f.RelPath, StringComparer.OrdinalIgnoreCase);
             var srcShaSet = srcRecipe.Files
                 .Where(f => !string.IsNullOrEmpty(f.Sha256))
@@ -175,6 +206,7 @@ public static class WopDeltaEngine
                 .ToHashSet(StringComparer.OrdinalIgnoreCase);
 
             var dstPathSet = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            var effectiveDstFiles = new List<RecipeFileEntry>(dstRecipe.Files.Count);
             int unchangedCount = 0;
             long unchangedBytes = 0;
             int addedCount = 0;
@@ -182,6 +214,8 @@ public static class WopDeltaEngine
             int modifiedCount = 0;
             long modifiedBytes = 0;
             int unbackedDiffCount = 0;
+            int excludedByUserCount = 0;
+            int keptDeletedCount = 0;
 
             // Unique objects needed in delta .wtpack
             var objectsToPack = new Dictionary<string, (RecipeFileEntry Entry, bool FromPackReader)>(StringComparer.OrdinalIgnoreCase);
@@ -191,18 +225,51 @@ public static class WopDeltaEngine
                 ct.ThrowIfCancellationRequested();
                 dstPathSet.Add(dstFile.RelPath);
 
-                if (!includeOptionalInfantry && dstFile.Role == FileRole.OptionalDlc)
-                    continue;
+                bool isInfantry = dstFile.Role == FileRole.OptionalDlc;
+                if (isInfantry)
+                {
+                    bool forceInclude = diffSelection?.ForceIncludeOptionalRelPaths.Contains(dstFile.RelPath) == true;
+                    bool excludedOpt = diffSelection?.IsExcludedByUserOrPattern(dstFile.RelPath) == true;
+                    if (!forceInclude && (!includeOptionalInfantry || excludedOpt))
+                    {
+                        effectiveDstFiles.Add(dstFile);
+                        continue;
+                    }
+                }
 
                 bool existedInSource = srcByPath.TryGetValue(dstFile.RelPath, out var srcFile);
                 if (existedInSource && srcFile != null
                     && srcFile.Size == dstFile.Size
                     && srcFile.Sha256.Equals(dstFile.Sha256, StringComparison.OrdinalIgnoreCase))
                 {
+                    effectiveDstFiles.Add(dstFile);
                     unchangedCount++;
                     unchangedBytes += dstFile.Size;
                     continue;
                 }
+
+                // Check user diff retention overrides for Added / Modified files
+                if (diffSelection != null && !isInfantry)
+                {
+                    if (!existedInSource && diffSelection.IsExcludedByUserOrPattern(dstFile.RelPath))
+                    {
+                        // User chose not to retain this Added file -> omit from target recipe & delta pack
+                        excludedByUserCount++;
+                        continue;
+                    }
+                    if (existedInSource && srcFile != null
+                        && (diffSelection.IsExcludedByUserOrPattern(dstFile.RelPath) || diffSelection.IsKeptLocalByUserOrPattern(dstFile.RelPath)))
+                    {
+                        // User chose not to ship this Modified diff -> keep source version in target recipe!
+                        effectiveDstFiles.Add(srcFile);
+                        unchangedCount++;
+                        unchangedBytes += srcFile.Size;
+                        excludedByUserCount++;
+                        continue;
+                    }
+                }
+
+                effectiveDstFiles.Add(dstFile);
 
                 // Content moved/renamed from another path in source WOP -> target can recover by content-addressing from source WOP!
                 bool alreadyInSourceByHash = dstFile.Size > 0 && srcShaSet.Contains(dstFile.Sha256);
@@ -240,13 +307,20 @@ public static class WopDeltaEngine
                 }
             }
 
-            // Files present in source WOP but absent in target WOP -> schedule safe deletion on migration!
+            dstRecipe.Files = effectiveDstFiles;
+
+            // Files present in source WOP but absent in target WOP -> schedule safe deletion on migration unless user chose to keep them!
             var deletedPaths = new List<string>();
             foreach (var sf in srcRecipe.Files)
             {
                 if (sf.Role == FileRole.UserInit) continue; // Never delete Save/ or config.blk!
                 if (!dstPathSet.Contains(sf.RelPath) && IsSafeToDeleteOnMigration(sf.RelPath))
                 {
+                    if (diffSelection != null && (diffSelection.KeepAllDeletedFiles || diffSelection.IsKeptLocalByUserOrPattern(sf.RelPath)))
+                    {
+                        keptDeletedCount++;
+                        continue;
+                    }
                     deletedPaths.Add(sf.RelPath);
                 }
             }
@@ -324,6 +398,8 @@ public static class WopDeltaEngine
                 ModifiedCount = modifiedCount,
                 ModifiedBytes = modifiedBytes,
                 DeletedCount = deletedPaths.Count,
+                ExcludedByUserCount = excludedByUserCount,
+                KeptDeletedCount = keptDeletedCount,
                 PackedUniqueObjects = ordered.Count,
                 TotalRawPackedBytes = totalRaw,
                 FinalPackageBytes = finalBytes,
@@ -341,6 +417,7 @@ public static class WopDeltaEngine
     /// <summary>
     /// Plans applying a WOP upgrade/downgrade .wtpack to an existing WOP directory
     /// (either in-place when targetDirectory == currentWopDir, or side-by-side into a new folder).
+    /// Honors DiffRetentionSelection (selective keep/delete/skip) and SaveInheritanceOptions.
     /// </summary>
     public static WopMigrationPlan BuildMigrationPlan(
         WtPackReader deltaPack,
@@ -349,7 +426,9 @@ public static class WopDeltaEngine
         string targetDirectory,
         bool includeOptionalInfantry = false,
         bool forceCopy = false,
-        bool overwriteUserInit = false)
+        bool overwriteUserInit = false,
+        DiffRetentionSelection? diffSelection = null,
+        SaveInheritanceOptions? saveOptions = null)
     {
         var targetRecipe = deltaPack.GetEmbeddedRecipes().FirstOrDefault()
             ?? throw new InvalidDataException($"Delta pack contains no embedded target recipe: {deltaPack.ProviderName}");
@@ -366,27 +445,134 @@ public static class WopDeltaEngine
             TargetDirectory = dstNorm,
             ExpectedSourceVersion = deltaPack.SourceWopVersion,
             TargetWopVersion = targetRecipe.WopVersion,
-            TargetRecipeId = targetRecipe.RecipeId
+            TargetRecipeId = targetRecipe.RecipeId,
+            SaveOptions = saveOptions
         };
 
-        // Plan deletions (safe-filtered!)
+        var targetPathSet = targetRecipe.Files.Select(f => f.RelPath).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var deletePlannedSet = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var carryOverPlannedSet = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+        // 1. Plan patch deletions (filtered by DiffRetentionSelection!)
         foreach (string delRel in deltaPack.DeletedPaths)
         {
             if (!IsSafeToDeleteOnMigration(delRel)) continue;
+
+            bool keepDeleted = diffSelection != null
+                && (diffSelection.KeepAllDeletedFiles || diffSelection.IsKeptLocalByUserOrPattern(delRel));
+
+            if (keepDeleted)
+            {
+                if (!inPlace && !targetPathSet.Contains(delRel))
+                {
+                    string srcFile = Path.Combine(srcNorm, delRel.Replace('/', Path.DirectorySeparatorChar));
+                    if (File.Exists(srcFile) && carryOverPlannedSet.Add(delRel))
+                        plan.ExtraFilesToCarryOver.Add((delRel, srcFile));
+                }
+                continue;
+            }
+
             string full = Path.Combine(dstNorm, delRel.Replace('/', Path.DirectorySeparatorChar));
-            if (File.Exists(full))
+            if (File.Exists(full) && deletePlannedSet.Add(delRel))
                 plan.FilesToDelete.Add(delRel);
+        }
+
+        // 2. Plan local extra files (explicitly unchecked to delete, or CleanAllLocalExtraFiles, or carry over to new dir)
+        if (diffSelection != null)
+        {
+            if (inPlace)
+            {
+                foreach (string extraDel in diffSelection.DeleteLocalExtraRelPaths)
+                {
+                    if (!IsSafeToDeleteOnMigration(extraDel) || targetPathSet.Contains(extraDel)) continue;
+                    string full = Path.Combine(dstNorm, extraDel.Replace('/', Path.DirectorySeparatorChar));
+                    if (File.Exists(full) && deletePlannedSet.Add(extraDel))
+                    {
+                        plan.FilesToDelete.Add(extraDel);
+                        plan.ExtraDeleteCount++;
+                    }
+                }
+
+                if (diffSelection.CleanAllLocalExtraFiles && !diffSelection.HasExplicitFileChoices && Directory.Exists(dstNorm))
+                {
+                    foreach (string fullFile in EnumerateCleanableLocalFiles(dstNorm))
+                    {
+                        string rel = Path.GetRelativePath(dstNorm, fullFile).Replace('\\', '/');
+                        if (targetPathSet.Contains(rel) || rel.Equals("wtsynth_state.json", StringComparison.OrdinalIgnoreCase)) continue;
+                        if (diffSelection.IsKeptLocalByUserOrPattern(rel)) continue;
+                        if (deletePlannedSet.Add(rel))
+                        {
+                            plan.FilesToDelete.Add(rel);
+                            plan.ExtraDeleteCount++;
+                        }
+                    }
+                }
+            }
+            else
+            {
+                // Side-by-side new directory: carry over local extra / kept deleted files that user marked as Keep!
+                foreach (string carryRel in diffSelection.CarryOverLocalRelPaths)
+                {
+                    if (!IsSafeToDeleteOnMigration(carryRel) || targetPathSet.Contains(carryRel)) continue;
+                    string srcFull = Path.Combine(srcNorm, carryRel.Replace('/', Path.DirectorySeparatorChar));
+                    if (File.Exists(srcFull) && carryOverPlannedSet.Add(carryRel))
+                        plan.ExtraFilesToCarryOver.Add((carryRel, srcFull));
+                }
+            }
         }
 
         foreach (var entry in targetRecipe.Files)
         {
             string destPath = Path.Combine(dstNorm, entry.RelPath.Replace('/', Path.DirectorySeparatorChar));
+            string srcPath = Path.Combine(srcNorm, entry.RelPath.Replace('/', Path.DirectorySeparatorChar));
 
             // 1. UserInit (Save/存档说明.txt, config.blk, Mod/config.json): keep existing unless overwrite requested
             if (!overwriteUserInit && entry.Role == FileRole.UserInit && File.Exists(destPath))
             {
                 plan.FileItems.Add(new PlanItem { Entry = entry, Action = PlanAction.KeepExistingUserInit });
                 continue;
+            }
+
+            // 1b. User explicitly chose to keep local file instead of overwriting (via diff selection or keep patterns)
+            if (diffSelection != null && File.Exists(srcPath) && diffSelection.IsKeptLocalByUserOrPattern(entry.RelPath))
+            {
+                if (inPlace)
+                {
+                    plan.KeptLocalOverrideCount++;
+                    plan.FileItems.Add(new PlanItem { Entry = entry, Action = PlanAction.KeepExistingUserInit });
+                    continue;
+                }
+                else
+                {
+                    plan.KeptLocalOverrideCount++;
+                    plan.FileItems.Add(new PlanItem
+                    {
+                        Entry = entry,
+                        Action = PlanAction.ReuseCopy,
+                        DonorFullPath = srcPath
+                    });
+                    continue;
+                }
+            }
+
+            // 1c. User explicitly chose to skip adding a new file that doesn't exist locally
+            if (diffSelection != null && !File.Exists(srcPath)
+                && entry.Role != FileRole.OptionalDlc
+                && diffSelection.IsExcludedByUserOrPattern(entry.RelPath))
+            {
+                plan.SkippedAddedCount++;
+                plan.FileItems.Add(new PlanItem { Entry = entry, Action = PlanAction.SkipOptional });
+                continue;
+            }
+
+            bool effectiveIncludeInfantry = includeOptionalInfantry
+                || (diffSelection?.ForceIncludeOptionalRelPaths.Contains(entry.RelPath) == true);
+            if (entry.Role == FileRole.OptionalDlc && diffSelection != null
+                && diffSelection.HasExplicitFileChoices
+                && !diffSelection.ForceIncludeOptionalRelPaths.Contains(entry.RelPath)
+                && diffSelection.ExcludedRelPaths.Contains(entry.RelPath))
+            {
+                effectiveIncludeInfantry = false;
             }
 
             // 2. If in-place and target path ALREADY matches size + quickHash, keep untouched!
@@ -425,6 +611,12 @@ public static class WopDeltaEngine
             // 4. Extract updated/added file from delta .wtpack
             if (deltaPack.TryGetObjectInfo(entry.Sha256, out var objInfo) && objInfo != null)
             {
+                if (entry.Role == FileRole.OptionalDlc && !effectiveIncludeInfantry)
+                {
+                    plan.FileItems.Add(new PlanItem { Entry = entry, Action = PlanAction.SkipOptional });
+                    continue;
+                }
+
                 plan.FileItems.Add(new PlanItem
                 {
                     Entry = entry,
@@ -435,7 +627,7 @@ public static class WopDeltaEngine
             }
 
             // 5. Optional infantry DLC
-            if (entry.Role == FileRole.OptionalDlc && !includeOptionalInfantry)
+            if (entry.Role == FileRole.OptionalDlc && !effectiveIncludeInfantry)
             {
                 plan.FileItems.Add(new PlanItem { Entry = entry, Action = PlanAction.SkipOptional });
                 continue;
@@ -452,6 +644,8 @@ public static class WopDeltaEngine
         WopMigrationPlan plan,
         WtPackReader deltaPack,
         int maxParallelism = 0,
+        bool verifyExtractedSha256 = true,
+        Assembly? saveTemplateAssembly = null,
         IProgress<ProgressUpdate>? progress = null,
         CancellationToken ct = default)
     {
@@ -471,6 +665,13 @@ public static class WopDeltaEngine
         Directory.CreateDirectory(Path.Combine(targetNorm, "Save"));
         Directory.CreateDirectory(Path.Combine(targetNorm, "client", "offline-native", "Saves"));
 
+        // Optional pre-upgrade save backup (before touching any files!)
+        string? preBackupDir = null;
+        if (plan.SaveOptions != null && plan.IsInPlace && plan.SaveOptions.BackupBeforeInPlaceUpgrade)
+        {
+            preBackupDir = await Task.Run(() => SaveInheritanceManager.BackupSaves(targetNorm, ct), ct);
+        }
+
         // Execute file operations via Synthesizer (atomic temp+delete+move ensures NTFS hardlinks to Steam are NEVER polluted!)
         var synthPlan = new SynthesisPlan
         {
@@ -485,12 +686,12 @@ public static class WopDeltaEngine
             synthPlan,
             deltaPack,
             markHardlinksReadOnly: false,
-            verifyExtractedSha256: true,
+            verifyExtractedSha256: verifyExtractedSha256,
             maxParallelism: maxParallelism,
             progress: progress,
             ct: ct);
 
-        // Safely remove obsolete files that were removed in target WOP version
+        // Safely remove obsolete / user-selected-for-deletion files
         int deletedCount = 0;
         foreach (string delRel in plan.FilesToDelete)
         {
@@ -506,6 +707,50 @@ public static class WopDeltaEngine
             }
         }
 
+        // In side-by-side new-directory mode, carry over local extra / kept-deleted files the user chose to keep
+        int carriedOver = 0;
+        if (!plan.IsInPlace && plan.ExtraFilesToCarryOver.Count > 0)
+        {
+            foreach (var (rel, srcFull) in plan.ExtraFilesToCarryOver)
+            {
+                ct.ThrowIfCancellationRequested();
+                if (!File.Exists(srcFull)) continue;
+                string dstFull = Path.GetFullPath(Path.Combine(targetNorm, rel.Replace('/', Path.DirectorySeparatorChar)));
+                if (!dstFull.StartsWith(targetNorm, StringComparison.OrdinalIgnoreCase)) continue;
+                Directory.CreateDirectory(Path.GetDirectoryName(dstFull)!);
+                if (File.Exists(dstFull)) File.SetAttributes(dstFull, FileAttributes.Normal);
+                File.Copy(srcFull, dstFull, overwrite: true);
+                carriedOver++;
+            }
+        }
+
+        // Apply Save Inheritance / Backup / Template initialization
+        SaveInheritanceResult? saveResult = null;
+        if (plan.SaveOptions != null)
+        {
+            var effectiveSaveOpts = new SaveInheritanceOptions
+            {
+                Mode = plan.SaveOptions.Mode,
+                CustomSourcePath = plan.SaveOptions.CustomSourcePath,
+                BackupBeforeInPlaceUpgrade = preBackupDir == null && plan.SaveOptions.BackupBeforeInPlaceUpgrade,
+                InheritClientConfigBlk = plan.SaveOptions.InheritClientConfigBlk,
+                InheritModDirectory = plan.SaveOptions.InheritModDirectory,
+                InheritOfflineNativeSaves = plan.SaveOptions.InheritOfflineNativeSaves,
+                OverwriteExistingAccounts = plan.SaveOptions.OverwriteExistingAccounts,
+                SelectedAccounts = plan.SaveOptions.SelectedAccounts
+            };
+
+            saveResult = await Task.Run(() => SaveInheritanceManager.ApplySaveInheritance(
+                plan.SourceDirectory,
+                targetNorm,
+                effectiveSaveOpts,
+                resourceAssembly: saveTemplateAssembly,
+                ct: ct), ct);
+
+            if (preBackupDir != null && string.IsNullOrEmpty(saveResult.BackupDirectory))
+                saveResult.BackupDirectory = preBackupDir;
+        }
+
         sw.Stop();
         return new WopMigrationResult
         {
@@ -517,16 +762,43 @@ public static class WopDeltaEngine
             CopiedCount = synthRes.CopiedCount,
             ExtractedCount = synthRes.ExtractedCount,
             DeletedCount = deletedCount,
+            CarriedOverExtraCount = carriedOver,
             SkippedOptionalCount = synthRes.SkippedOptionalCount,
+            SaveResult = saveResult,
             ElapsedSeconds = Math.Round(sw.Elapsed.TotalSeconds, 2)
         };
+    }
+
+    private static IEnumerable<string> EnumerateCleanableLocalFiles(string root)
+    {
+        var stack = new Stack<string>();
+        stack.Push(root);
+        while (stack.Count > 0)
+        {
+            string dir = stack.Pop();
+            foreach (string file in Directory.EnumerateFiles(dir))
+            {
+                string rel = Path.GetRelativePath(root, file).Replace('\\', '/');
+                if (Classification.ShouldExcludeDuringIngest(rel, includePersonalSaves: false)) continue;
+                if (!IsSafeToDeleteOnMigration(rel)) continue;
+                yield return file;
+            }
+            foreach (string sub in Directory.EnumerateDirectories(dir))
+            {
+                string relDir = Path.GetRelativePath(root, sub).Replace('\\', '/');
+                if (Classification.ShouldSkipWopDirectory(relDir, includePersonalSaves: false)) continue;
+                string low = relDir.ToLowerInvariant();
+                if (low == "save" || low.StartsWith("save/") || low == "mod" || low.StartsWith("mod/")) continue;
+                stack.Push(sub);
+            }
+        }
     }
 
     public static bool IsSafeToDeleteOnMigration(string relPosix)
     {
         string low = relPosix.ToLowerInvariant().Replace('\\', '/').TrimStart('/');
         if (string.IsNullOrEmpty(low) || low.Contains("..")) return false;
-        if (low.StartsWith("save/") || low == "save") return false;
+        if (low.StartsWith("save/") || low == "save" || low.StartsWith("save_backup_")) return false;
         if (low.StartsWith("mod/") || low == "mod") return false;
         if (low == "client/config.blk") return false;
         if (low.StartsWith("client/replays/") || low.StartsWith("client/.game_logs/") || low.StartsWith("client/offline-native/")) return false;

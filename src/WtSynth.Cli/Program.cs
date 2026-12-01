@@ -61,11 +61,11 @@ internal static class Program
 
             Commands:
               ingest       --wop <dir> --out <recipe.wtrecipe.json> [--out-br <file.wtrecipe.br>] [--out-sha <file.sha256>] [--version <ver>]
-              pack         --wop <dir> [--recipe <file>] [--online <dir> ...] --out <file.wtpack> [--reuse-mode smaller|compat] [--split-size auto|0|fat32|1900M|3800M] [--custom-version <text>] [--pack-desc <text>] [--include-infantry] [--level fastest|optimal|none]
-              diff-pack    --from <wop-dir|.wtpack|.wtpack.001> --to <wop-dir|.wtpack|.wtpack.001> --out <delta.wtpack> [--split-size auto|0|fat32|1900M|3800M] [--custom-version <text>] [--pack-desc <text>] [--include-infantry] [--level fastest|optimal|none]
+              pack         --wop <dir> [--recipe <file>] [--online <dir> ...] --out <file.wtpack> [--reuse-mode smaller|compat] [--split-size auto|0|fat32|1900M|3800M] [--custom-version <text>] [--pack-desc <text>] [--include-infantry] [--exclude-pattern <pat>] [--level fastest|optimal|none]
+              diff-pack    --from <wop-dir|.wtpack|.wtpack.001> --to <wop-dir|.wtpack|.wtpack.001> --out <delta.wtpack> [--split-size auto|0|fat32|1900M|3800M] [--custom-version <text>] [--pack-desc <text>] [--include-infantry] [--keep-deleted] [--exclude-pattern <pat>] [--level fastest|optimal|none]
               split-pack   --in <file.wtpack|.wtpack.001|.zip|.zip.001> --out <out.wtpack> [--split-size 3800M|fat32|1900M|1G]
               merge-pack   --in <file.wtpack.001|.zip|.zip.001> --out <single.wtpack>
-              apply-patch  --wop <current-wop-dir> --patch <delta.wtpack|.wtpack.001> [--target <out-dir>] [--donor <online-dir> ...] [--include-infantry] [--copy] [--dry-run]
+              apply-patch  --wop <current-wop-dir> --patch <delta.wtpack|.wtpack.001> [--target <out-dir>] [--donor <online-dir> ...] [--include-infantry] [--copy] [--inherit-save] [--save-source <dir>] [--backup-save] [--keep-deleted] [--clean-extra] [--keep-pattern <pat>] [--dry-run]
               plan         --donor <dir> [--donor <dir> ...] [--pack <file.wtpack|.wtpack.001>] [--recipe <file>] --target <dir> [--reuse-mode smaller|compat] [--include-infantry] [--copy]
               synthesize   --donor <dir> [--donor <dir> ...] [--pack <file.wtpack|.wtpack.001>] [--recipe <file>] --target <dir> [--reuse-mode smaller|compat] [--include-infantry] [--copy] [--repair] [--overwrite-config] [--save-mode none|empty|full] [--overwrite-save]
               init-save    --target <wop-dir> --mode empty|full [--overwrite]
@@ -195,6 +195,10 @@ internal static class Program
         string splitSpec = OptionalArg(map, "split-size") ?? "auto";
         long maxVolumeBytes = FileSystemHelper.ParseSplitSize(splitSpec, outPack);
         string? cacheDir = OptionalArg(map, "cache-dir");
+        string? excludePattern = OptionalArg(map, "exclude-pattern");
+        DiffRetentionSelection? diffSelection = !string.IsNullOrWhiteSpace(excludePattern)
+            ? new DiffRetentionSelection { ExcludePatterns = DiffFileManager.ParsePatterns(excludePattern) }
+            : null;
 
         if (wopDirs.Count == 0)
             throw new ArgumentException("Provide at least one --wop <dir>.");
@@ -250,6 +254,7 @@ internal static class Program
             compressionLevel: level,
             description: packDesc,
             maxVolumeBytes: maxVolumeBytes,
+            diffSelection: diffSelection,
             progress: CreateConsoleProgress());
 
         Console.WriteLine("\nPack Build Complete:");
@@ -283,6 +288,15 @@ internal static class Program
         string levelStr = OptionalArg(map, "level") ?? "fastest";
         string splitSpec = OptionalArg(map, "split-size") ?? "auto";
         long maxVolumeBytes = FileSystemHelper.ParseSplitSize(splitSpec, outPack);
+        bool keepDeleted = HasFlag(map, "keep-deleted");
+        string? excludePattern = OptionalArg(map, "exclude-pattern");
+        DiffRetentionSelection? diffSelection = (keepDeleted || !string.IsNullOrWhiteSpace(excludePattern))
+            ? new DiffRetentionSelection
+            {
+                KeepAllDeletedFiles = keepDeleted,
+                ExcludePatterns = DiffFileManager.ParsePatterns(excludePattern)
+            }
+            : null;
 
         CompressionLevel level = levelStr.ToLowerInvariant() switch
         {
@@ -307,6 +321,7 @@ internal static class Program
             includeOptionalInfantry: includeInf,
             compressionLevel: level,
             maxVolumeBytes: maxVolumeBytes,
+            diffSelection: diffSelection,
             progress: CreateConsoleProgress());
 
         Console.WriteLine("\nWOP Delta Pack Complete:");
@@ -391,6 +406,32 @@ internal static class Program
         bool includeInf = HasFlag(map, "include-infantry");
         bool forceCopy = HasFlag(map, "copy");
         bool dryRun = HasFlag(map, "dry-run");
+        bool inheritSave = HasFlag(map, "inherit-save");
+        bool backupSave = HasFlag(map, "backup-save");
+        string? saveSource = OptionalArg(map, "save-source");
+        bool keepDeleted = HasFlag(map, "keep-deleted");
+        bool cleanExtra = HasFlag(map, "clean-extra");
+        string? keepPattern = OptionalArg(map, "keep-pattern");
+
+        DiffRetentionSelection? diffSelection = (keepDeleted || cleanExtra || !string.IsNullOrWhiteSpace(keepPattern))
+            ? new DiffRetentionSelection
+            {
+                KeepAllDeletedFiles = keepDeleted,
+                CleanAllLocalExtraFiles = cleanExtra,
+                KeepPatterns = DiffFileManager.ParsePatterns(keepPattern)
+            }
+            : null;
+
+        SaveInheritanceOptions? saveOptions = (inheritSave || backupSave || !string.IsNullOrWhiteSpace(saveSource))
+            ? new SaveInheritanceOptions
+            {
+                Mode = !string.IsNullOrWhiteSpace(saveSource)
+                    ? SaveInheritanceMode.InheritFromCustomDir
+                    : SaveInheritanceMode.InheritFromSourceWop,
+                CustomSourcePath = saveSource,
+                BackupBeforeInPlaceUpgrade = backupSave
+            }
+            : null;
 
         using var deltaPack = WtPackReader.Open(patchPath);
         var donorPool = new DonorPool();
@@ -404,7 +445,10 @@ internal static class Program
 
         var plan = WopDeltaEngine.BuildMigrationPlan(
             deltaPack, donorPool, currentWop, targetDir,
-            includeOptionalInfantry: includeInf, forceCopy: forceCopy);
+            includeOptionalInfantry: includeInf,
+            forceCopy: forceCopy,
+            diffSelection: diffSelection,
+            saveOptions: saveOptions);
 
         Console.WriteLine("\nWOP Migration Plan:");
         Console.WriteLine($"  Mode              : {(plan.IsInPlace ? "IN-PLACE (直接原地更迭)" : $"SIDE-BY-SIDE -> {plan.TargetDirectory}")}");

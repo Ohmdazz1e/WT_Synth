@@ -1,0 +1,865 @@
+using System.Text.RegularExpressions;
+
+namespace WtSynth.Core;
+
+public enum DiffScanContext
+{
+    OnlinePackCreation,
+    DeltaPackCreation,
+    WopUpgradeMigration
+}
+
+public enum DiffFileCategory
+{
+    /// <summary>Only exists in WOP (not present in reference online War Thunder).</summary>
+    WopOnly,
+    /// <summary>Path exists in online WT, but file content/size differs.</summary>
+    ContentDiff,
+    /// <summary>Identical to online WT, bundled because Compatibility mode only reuses 3D models/textures.</summary>
+    CompatForced,
+    /// <summary>New file added in target WOP version.</summary>
+    Added,
+    /// <summary>File exists in both source and target WOP, but content/size differs.</summary>
+    Modified,
+    /// <summary>Obsolete file present in source WOP and scheduled for deletion in target WOP.</summary>
+    Deleted,
+    /// <summary>Extra local file present in current WOP directory that is not in the target recipe.</summary>
+    LocalExtra,
+    /// <summary>Optional infantry DLC asset.</summary>
+    OptionalDlc
+}
+
+public sealed class DiffFileEntry
+{
+    public string RelPath { get; set; } = "";
+    public DiffFileCategory Category { get; set; }
+    public FileRole Role { get; set; }
+    public long Size { get; set; }
+    public long? SecondarySize { get; set; }
+    public string? Sha256 { get; set; }
+    public string? LocalFullPath { get; set; }
+    public bool Keep { get; set; }
+    public bool DefaultKeep { get; set; }
+    public string Notes { get; set; } = "";
+}
+
+public sealed class DiffScanResult
+{
+    public DiffScanContext Context { get; set; }
+    public string HeaderSummary { get; set; } = "";
+    public List<DiffFileEntry> Items { get; set; } = new();
+    public int UnchangedOrMatchedCount { get; set; }
+    public long UnchangedOrMatchedBytes { get; set; }
+    public string? SourceVersion { get; set; }
+    public string? TargetVersion { get; set; }
+
+    // Optional cached recipes from scanning so subsequent build doesn't need to re-hash unchanged dirs
+    public List<(RecipeDocument Recipe, string GoldenDir)>? CachedOnlineSources { get; set; }
+    public RecipeDocument? CachedDeltaSourceRecipe { get; set; }
+    public RecipeDocument? CachedDeltaTargetRecipe { get; set; }
+}
+
+/// <summary>
+/// Captures user choices from "差异文件搜索与选择是否保留" and advanced path rules,
+/// applicable across Online Pack Creation, Delta Pack Creation, and WOP Upgrade Migration.
+/// </summary>
+public sealed class DiffRetentionSelection
+{
+    /// <summary>
+    /// Paths excluded from packing (in Pack/Delta creation) or skipped from being newly added (in WOP Upgrade).
+    /// </summary>
+    public HashSet<string> ExcludedRelPaths { get; set; } = new(StringComparer.OrdinalIgnoreCase);
+
+    /// <summary>
+    /// Paths where the existing/source file should be KEPT:
+    ///   - In Delta creation: Deleted path kept (omitted from deletion list), or Modified path reverted to source version.
+    ///   - In WOP Upgrade: Deleted path kept (not deleted), or Modified path kept locally (not overwritten).
+    /// </summary>
+    public HashSet<string> KeepLocalRelPaths { get; set; } = new(StringComparer.OrdinalIgnoreCase);
+
+    /// <summary>Optional DLC paths explicitly selected by user to keep/include.</summary>
+    public HashSet<string> ForceIncludeOptionalRelPaths { get; set; } = new(StringComparer.OrdinalIgnoreCase);
+
+    /// <summary>Local extra files explicitly unchecked by user in WOP Upgrade (scheduled for deletion in-place).</summary>
+    public HashSet<string> DeleteLocalExtraRelPaths { get; set; } = new(StringComparer.OrdinalIgnoreCase);
+
+    /// <summary>Local extra or kept-deleted files to carry over into the new folder in side-by-side WOP Upgrade.</summary>
+    public HashSet<string> CarryOverLocalRelPaths { get; set; } = new(StringComparer.OrdinalIgnoreCase);
+
+    /// <summary>Wildcard/keyword patterns for files to exclude (in pack creation).</summary>
+    public List<string> ExcludePatterns { get; set; } = new();
+
+    /// <summary>Wildcard/keyword patterns for local/deleted files to always keep (in delta creation / upgrade).</summary>
+    public List<string> KeepPatterns { get; set; } = new();
+
+    /// <summary>When true, all DeletedPaths are kept (no obsolete files are deleted).</summary>
+    public bool KeepAllDeletedFiles { get; set; }
+
+    /// <summary>When true, local extra files not in target recipe are deleted during in-place upgrade (unless explicitly kept).</summary>
+    public bool CleanAllLocalExtraFiles { get; set; }
+
+    public int TotalScannedDiffCount { get; set; }
+    public bool HasExplicitFileChoices { get; set; }
+
+    public bool IsExcludedByUserOrPattern(string relPath)
+    {
+        if (ExcludedRelPaths.Contains(relPath)) return true;
+        if (ExcludePatterns.Count > 0 && DiffFileManager.MatchesAnyPattern(relPath, ExcludePatterns)) return true;
+        return false;
+    }
+
+    public bool IsKeptLocalByUserOrPattern(string relPath)
+    {
+        if (KeepLocalRelPaths.Contains(relPath)) return true;
+        if (KeepPatterns.Count > 0 && DiffFileManager.MatchesAnyPattern(relPath, KeepPatterns)) return true;
+        return false;
+    }
+
+    public string FormatSummary(DiffScanContext context)
+    {
+        if (!HasExplicitFileChoices && ExcludePatterns.Count == 0 && KeepPatterns.Count == 0 && !KeepAllDeletedFiles && !CleanAllLocalExtraFiles)
+            return "未定制（使用默认差异策略）";
+
+        var parts = new List<string>();
+        if (TotalScannedDiffCount > 0)
+            parts.Add($"已扫描 {TotalScannedDiffCount} 项");
+
+        if (context == DiffScanContext.OnlinePackCreation)
+        {
+            if (ExcludedRelPaths.Count > 0) parts.Add($"排除 {ExcludedRelPaths.Count} 个");
+            if (ForceIncludeOptionalRelPaths.Count > 0) parts.Add($"特选可选 {ForceIncludeOptionalRelPaths.Count} 个");
+            if (ExcludePatterns.Count > 0) parts.Add($"排除规则 {ExcludePatterns.Count} 条");
+        }
+        else if (context == DiffScanContext.DeltaPackCreation)
+        {
+            if (ExcludedRelPaths.Count > 0) parts.Add($"排除新增/修改 {ExcludedRelPaths.Count} 个");
+            if (KeepLocalRelPaths.Count > 0) parts.Add($"保留源/旧文件 {KeepLocalRelPaths.Count} 个");
+            if (KeepAllDeletedFiles) parts.Add("保留全部废弃文件");
+            if (ExcludePatterns.Count > 0) parts.Add($"排除规则 {ExcludePatterns.Count} 条");
+        }
+        else
+        {
+            if (KeepLocalRelPaths.Count > 0) parts.Add($"保留本地/旧文件 {KeepLocalRelPaths.Count} 个");
+            if (DeleteLocalExtraRelPaths.Count > 0) parts.Add($"清理多余 {DeleteLocalExtraRelPaths.Count} 个");
+            if (ExcludedRelPaths.Count > 0) parts.Add($"跳过新增 {ExcludedRelPaths.Count} 个");
+            if (KeepAllDeletedFiles) parts.Add("保留全部旧文件");
+            if (CleanAllLocalExtraFiles) parts.Add("清理本地多余文件");
+            if (KeepPatterns.Count > 0) parts.Add($"保留规则 {KeepPatterns.Count} 条");
+        }
+
+        return parts.Count > 0 ? "已定制：" + string.Join(" · ", parts) : "已扫描（维持默认选择）";
+    }
+}
+
+public static class DiffFileManager
+{
+    public static List<string> ParsePatterns(string? raw)
+    {
+        if (string.IsNullOrWhiteSpace(raw)) return new List<string>();
+        return raw.Split([';', ',', '\r', '\n'], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+            .Where(s => !string.IsNullOrWhiteSpace(s))
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .ToList();
+    }
+
+    public static bool MatchesAnyPattern(string relPath, IReadOnlyList<string> patterns)
+    {
+        if (patterns.Count == 0) return false;
+        string norm = relPath.Replace('\\', '/');
+        string fileName = Path.GetFileName(norm);
+
+        foreach (string rawPat in patterns)
+        {
+            string pat = rawPat.Replace('\\', '/').Trim();
+            if (string.IsNullOrEmpty(pat)) continue;
+
+            if (pat.Contains('*') || pat.Contains('?'))
+            {
+                string regex = "^" + Regex.Escape(pat).Replace("\\*", ".*").Replace("\\?", ".") + "$";
+                if (Regex.IsMatch(norm, regex, RegexOptions.IgnoreCase)
+                    || (!pat.Contains('/') && Regex.IsMatch(fileName, regex, RegexOptions.IgnoreCase)))
+                {
+                    return true;
+                }
+            }
+            else
+            {
+                if (norm.Contains(pat, StringComparison.OrdinalIgnoreCase))
+                    return true;
+            }
+        }
+        return false;
+    }
+
+    public static DiffRetentionSelection BuildSelectionFromEntries(
+        DiffScanContext context,
+        IEnumerable<DiffFileEntry> entries,
+        string? excludeOrKeepPatternText = null,
+        bool keepAllDeleted = false,
+        bool cleanAllLocalExtra = false)
+    {
+        var list = entries.ToList();
+        var sel = new DiffRetentionSelection
+        {
+            TotalScannedDiffCount = list.Count,
+            HasExplicitFileChoices = true,
+            KeepAllDeletedFiles = keepAllDeleted,
+            CleanAllLocalExtraFiles = cleanAllLocalExtra
+        };
+
+        if (context == DiffScanContext.WopUpgradeMigration)
+            sel.KeepPatterns = ParsePatterns(excludeOrKeepPatternText);
+        else
+            sel.ExcludePatterns = ParsePatterns(excludeOrKeepPatternText);
+
+        foreach (var item in list)
+        {
+            switch (context)
+            {
+                case DiffScanContext.OnlinePackCreation:
+                    if (item.Category == DiffFileCategory.OptionalDlc)
+                    {
+                        if (item.Keep) sel.ForceIncludeOptionalRelPaths.Add(item.RelPath);
+                        else sel.ExcludedRelPaths.Add(item.RelPath);
+                    }
+                    else if (!item.Keep)
+                    {
+                        sel.ExcludedRelPaths.Add(item.RelPath);
+                    }
+                    break;
+
+                case DiffScanContext.DeltaPackCreation:
+                    switch (item.Category)
+                    {
+                        case DiffFileCategory.Added:
+                            if (!item.Keep) sel.ExcludedRelPaths.Add(item.RelPath);
+                            break;
+                        case DiffFileCategory.Modified:
+                            if (!item.Keep)
+                            {
+                                sel.ExcludedRelPaths.Add(item.RelPath);
+                                sel.KeepLocalRelPaths.Add(item.RelPath);
+                            }
+                            break;
+                        case DiffFileCategory.Deleted:
+                            if (item.Keep) sel.KeepLocalRelPaths.Add(item.RelPath);
+                            break;
+                        case DiffFileCategory.OptionalDlc:
+                            if (item.Keep) sel.ForceIncludeOptionalRelPaths.Add(item.RelPath);
+                            else sel.ExcludedRelPaths.Add(item.RelPath);
+                            break;
+                    }
+                    break;
+
+                case DiffScanContext.WopUpgradeMigration:
+                    switch (item.Category)
+                    {
+                        case DiffFileCategory.Deleted:
+                            if (item.Keep)
+                            {
+                                sel.KeepLocalRelPaths.Add(item.RelPath);
+                                sel.CarryOverLocalRelPaths.Add(item.RelPath);
+                            }
+                            break;
+                        case DiffFileCategory.LocalExtra:
+                            if (item.Keep)
+                            {
+                                sel.KeepLocalRelPaths.Add(item.RelPath);
+                                sel.CarryOverLocalRelPaths.Add(item.RelPath);
+                            }
+                            else
+                            {
+                                sel.DeleteLocalExtraRelPaths.Add(item.RelPath);
+                            }
+                            break;
+                        case DiffFileCategory.Modified:
+                            if (item.Keep) sel.KeepLocalRelPaths.Add(item.RelPath);
+                            break;
+                        case DiffFileCategory.Added:
+                            if (!item.Keep) sel.ExcludedRelPaths.Add(item.RelPath);
+                            break;
+                        case DiffFileCategory.OptionalDlc:
+                            if (item.Keep) sel.ForceIncludeOptionalRelPaths.Add(item.RelPath);
+                            else sel.ExcludedRelPaths.Add(item.RelPath);
+                            break;
+                    }
+                    break;
+            }
+        }
+
+        return sel;
+    }
+
+    /// <summary>
+    /// Scans diff files for Online Pack Creation (WOP directory vs Reference Online War Thunder directories).
+    /// </summary>
+    public static async Task<DiffScanResult> ScanOnlinePackDiffsAsync(
+        IReadOnlyList<string> wopDirs,
+        IReadOnlyList<string> onlineDirs,
+        ReuseMode reuseMode,
+        bool includeOptionalInfantry,
+        bool includePersonalSaves = false,
+        string? existingRecipePath = null,
+        string? customVersionText = null,
+        string? customDescription = null,
+        bool ignoreOnlineCache = false,
+        DiffRetentionSelection? previousSelection = null,
+        string? excludePatternText = null,
+        int maxParallelism = 0,
+        IProgress<ProgressUpdate>? progress = null,
+        CancellationToken ct = default)
+    {
+        var wopSources = new List<(RecipeDocument Recipe, string GoldenDir)>();
+        for (int i = 0; i < wopDirs.Count; i++)
+        {
+            RecipeDocument recipe;
+            if (wopDirs.Count == 1 && !string.IsNullOrEmpty(existingRecipePath) && File.Exists(existingRecipePath))
+            {
+                recipe = await Task.Run(() => RecipeSerializer.LoadAny(existingRecipePath), ct);
+            }
+            else
+            {
+                recipe = await RecipeSerializer.IngestOfflineDirectoryAsync(
+                    wopDirs[i],
+                    includePersonalSaves: includePersonalSaves,
+                    maxParallelism: maxParallelism,
+                    progress: progress,
+                    ct: ct);
+            }
+
+            if (!string.IsNullOrWhiteSpace(customVersionText) || !string.IsNullOrWhiteSpace(customDescription))
+                recipe = WopDeltaEngine.ApplyCustomVersionMetadata(recipe, customVersionText, customDescription);
+
+            wopSources.Add((recipe, wopDirs[i]));
+        }
+
+        var onlinePools = new List<DonorPool>();
+        string cacheDir = Path.Combine(Path.GetTempPath(), "wtsynth_pack_cache");
+        for (int i = 0; i < onlineDirs.Count; i++)
+        {
+            var pool = new DonorPool();
+            string? cachePath = ignoreOnlineCache ? null : Path.Combine(cacheDir, $"online_{i}.json");
+            await pool.AddDonorDirectoryAsync(onlineDirs[i], cacheFilePath: cachePath, maxParallelism: maxParallelism, progress: progress, ct: ct);
+            onlinePools.Add(pool);
+        }
+
+        var patterns = ParsePatterns(excludePatternText);
+        var itemsByPath = new Dictionary<string, DiffFileEntry>(StringComparer.OrdinalIgnoreCase);
+        int matchedCount = 0;
+        long matchedBytes = 0;
+
+        foreach (var (recipe, goldenDir) in wopSources)
+        {
+            string goldenRoot = Path.GetFullPath(goldenDir);
+            foreach (var entry in recipe.Files)
+            {
+                ct.ThrowIfCancellationRequested();
+
+                bool isInfantry = entry.Role == FileRole.OptionalDlc
+                    && string.Equals(entry.OptionalGroup, Classification.OptionalGroupInfantry, StringComparison.OrdinalIgnoreCase);
+
+                bool allPoolsHaveExact = onlinePools.Count > 0;
+                bool anyPoolHasPath = false;
+                if (onlinePools.Count > 0)
+                {
+                    foreach (var pool in onlinePools)
+                    {
+                        if (pool.HasRelPath(entry.RelPath)) anyPoolHasPath = true;
+                        if (allPoolsHaveExact)
+                        {
+                            var (match, _) = pool.FindBestMatch(entry, targetVolumeRoot: null, verifyFullSha256: false);
+                            if (match == null) allPoolsHaveExact = false;
+                        }
+                    }
+                }
+
+                bool eligibleForOnlineReuse = entry.Role is FileRole.ClientAsset or FileRole.OptionalDlc
+                    && (reuseMode == ReuseMode.SmallerSizeAllMatching || Classification.IsModelOrTextureAsset(entry.RelPath));
+
+                if (!isInfantry && eligibleForOnlineReuse && allPoolsHaveExact)
+                {
+                    matchedCount++;
+                    matchedBytes += entry.Size;
+                    continue;
+                }
+
+                if (itemsByPath.ContainsKey(entry.RelPath))
+                    continue;
+
+                DiffFileCategory cat;
+                string notes;
+                bool defaultKeep;
+
+                if (isInfantry)
+                {
+                    cat = DiffFileCategory.OptionalDlc;
+                    defaultKeep = includeOptionalInfantry;
+                    notes = allPoolsHaveExact ? "可选步兵(联机版已有)" : "可选步兵(WOP差异)";
+                }
+                else if (allPoolsHaveExact && !eligibleForOnlineReuse)
+                {
+                    cat = DiffFileCategory.CompatForced;
+                    defaultKeep = true;
+                    notes = "与联机版一致，兼容模式独立打入";
+                }
+                else if (anyPoolHasPath)
+                {
+                    cat = DiffFileCategory.ContentDiff;
+                    defaultKeep = true;
+                    notes = "与联机版内容不同";
+                }
+                else
+                {
+                    cat = DiffFileCategory.WopOnly;
+                    defaultKeep = true;
+                    notes = onlinePools.Count == 0 ? "未指定联机版（全量打入）" : "WOP 独有文件";
+                }
+
+                bool keep = defaultKeep;
+                if (patterns.Count > 0 && MatchesAnyPattern(entry.RelPath, patterns))
+                    keep = false;
+                if (previousSelection != null && previousSelection.HasExplicitFileChoices)
+                {
+                    if (isInfantry)
+                        keep = previousSelection.ForceIncludeOptionalRelPaths.Contains(entry.RelPath);
+                    else if (previousSelection.ExcludedRelPaths.Contains(entry.RelPath))
+                        keep = false;
+                }
+
+                itemsByPath[entry.RelPath] = new DiffFileEntry
+                {
+                    RelPath = entry.RelPath,
+                    Category = cat,
+                    Role = entry.Role,
+                    Size = entry.Size,
+                    Sha256 = entry.Sha256,
+                    LocalFullPath = Path.Combine(goldenRoot, entry.RelPath.Replace('/', Path.DirectorySeparatorChar)),
+                    Keep = keep,
+                    DefaultKeep = defaultKeep,
+                    Notes = notes
+                };
+            }
+        }
+
+        var items = itemsByPath.Values
+            .OrderByDescending(i => i.Size)
+            .ThenBy(i => i.RelPath, StringComparer.OrdinalIgnoreCase)
+            .ToList();
+
+        return new DiffScanResult
+        {
+            Context = DiffScanContext.OnlinePackCreation,
+            SourceVersion = wopSources.FirstOrDefault().Recipe.WopVersion,
+            HeaderSummary = $"WOP ({wopDirs.Count} 个目录) vs 联机版 ({onlineDirs.Count} 个参考) · 已复用联机版 {matchedCount} 个文件 ({Hashing.FormatBytes(matchedBytes)})",
+            Items = items,
+            UnchangedOrMatchedCount = matchedCount,
+            UnchangedOrMatchedBytes = matchedBytes,
+            CachedOnlineSources = wopSources
+        };
+    }
+
+    /// <summary>
+    /// Scans diff files for WOP Delta Pack Creation (Source WOP vs Target WOP — directories or .wtpack).
+    /// </summary>
+    public static async Task<DiffScanResult> ScanDeltaPackDiffsAsync(
+        string sourceInputPath,
+        string targetInputPath,
+        bool includeOptionalInfantry,
+        bool includePersonalSaves = false,
+        string? sourceRecipeOverridePath = null,
+        string? targetRecipeOverridePath = null,
+        DiffRetentionSelection? previousSelection = null,
+        string? excludePatternText = null,
+        bool keepAllDeleted = false,
+        int maxParallelism = 0,
+        IProgress<ProgressUpdate>? progress = null,
+        CancellationToken ct = default)
+    {
+        RecipeDocument srcRecipe = await LoadWopSourceRecipeAsync(sourceInputPath, sourceRecipeOverridePath, includePersonalSaves, maxParallelism, progress, ct);
+        RecipeDocument dstRecipe = await LoadWopSourceRecipeAsync(targetInputPath, targetRecipeOverridePath, includePersonalSaves, maxParallelism, progress, ct);
+
+        var srcByPath = srcRecipe.Files.ToDictionary(f => f.RelPath, StringComparer.OrdinalIgnoreCase);
+        var dstPathSet = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var patterns = ParsePatterns(excludePatternText);
+
+        var items = new List<DiffFileEntry>();
+        int unchangedCount = 0;
+        long unchangedBytes = 0;
+
+        foreach (var dstFile in dstRecipe.Files)
+        {
+            ct.ThrowIfCancellationRequested();
+            dstPathSet.Add(dstFile.RelPath);
+
+            bool existedInSource = srcByPath.TryGetValue(dstFile.RelPath, out var srcFile);
+            if (existedInSource && srcFile != null
+                && srcFile.Size == dstFile.Size
+                && srcFile.Sha256.Equals(dstFile.Sha256, StringComparison.OrdinalIgnoreCase))
+            {
+                unchangedCount++;
+                unchangedBytes += dstFile.Size;
+                continue;
+            }
+
+            bool isInfantry = dstFile.Role == FileRole.OptionalDlc;
+            DiffFileCategory cat = isInfantry
+                ? DiffFileCategory.OptionalDlc
+                : (existedInSource ? DiffFileCategory.Modified : DiffFileCategory.Added);
+
+            bool defaultKeep = !isInfantry || includeOptionalInfantry;
+            bool keep = defaultKeep;
+            if (patterns.Count > 0 && MatchesAnyPattern(dstFile.RelPath, patterns))
+                keep = false;
+            if (previousSelection != null && previousSelection.HasExplicitFileChoices)
+            {
+                if (isInfantry)
+                    keep = previousSelection.ForceIncludeOptionalRelPaths.Contains(dstFile.RelPath);
+                else if (previousSelection.ExcludedRelPaths.Contains(dstFile.RelPath))
+                    keep = false;
+            }
+
+            string notes = existedInSource && srcFile != null
+                ? $"变更：{Hashing.FormatBytes(srcFile.Size)} → {Hashing.FormatBytes(dstFile.Size)}"
+                : "目标版本新增";
+
+            items.Add(new DiffFileEntry
+            {
+                RelPath = dstFile.RelPath,
+                Category = cat,
+                Role = dstFile.Role,
+                Size = dstFile.Size,
+                SecondarySize = srcFile?.Size,
+                Sha256 = dstFile.Sha256,
+                Keep = keep,
+                DefaultKeep = defaultKeep,
+                Notes = notes
+            });
+        }
+
+        // Obsolete files present in source WOP but absent in target WOP
+        foreach (var sf in srcRecipe.Files)
+        {
+            ct.ThrowIfCancellationRequested();
+            if (sf.Role == FileRole.UserInit) continue;
+            if (!dstPathSet.Contains(sf.RelPath) && WopDeltaEngine.IsSafeToDeleteOnMigration(sf.RelPath))
+            {
+                bool defaultKeep = keepAllDeleted;
+                bool keep = defaultKeep;
+                if (previousSelection != null && previousSelection.HasExplicitFileChoices)
+                    keep = previousSelection.KeepLocalRelPaths.Contains(sf.RelPath);
+
+                items.Add(new DiffFileEntry
+                {
+                    RelPath = sf.RelPath,
+                    Category = DiffFileCategory.Deleted,
+                    Role = sf.Role,
+                    Size = sf.Size,
+                    Sha256 = sf.Sha256,
+                    Keep = keep,
+                    DefaultKeep = defaultKeep,
+                    Notes = "目标版已移除（默认加入清理清单）"
+                });
+            }
+        }
+
+        items.Sort((a, b) =>
+        {
+            int c = b.Size.CompareTo(a.Size);
+            return c != 0 ? c : StringComparer.OrdinalIgnoreCase.Compare(a.RelPath, b.RelPath);
+        });
+
+        return new DiffScanResult
+        {
+            Context = DiffScanContext.DeltaPackCreation,
+            SourceVersion = srcRecipe.WopVersion,
+            TargetVersion = dstRecipe.WopVersion,
+            HeaderSummary = $"版本对比：{srcRecipe.WopVersion} → {dstRecipe.WopVersion} · 未变文件 {unchangedCount} 个 ({Hashing.FormatBytes(unchangedBytes)})",
+            Items = items,
+            UnchangedOrMatchedCount = unchangedCount,
+            UnchangedOrMatchedBytes = unchangedBytes,
+            CachedDeltaSourceRecipe = srcRecipe,
+            CachedDeltaTargetRecipe = dstRecipe
+        };
+    }
+
+    /// <summary>
+    /// Scans diff files for WOP Upgrade / Downgrade Migration (Current Local WOP directory vs Target Patch/Recipe).
+    /// Finds: Deleted (patch cleanup), LocalExtra (untracked local files), Modified (local files differing from target), Added (new target files).
+    /// </summary>
+    public static async Task<DiffScanResult> ScanUpgradeMigrationDiffsAsync(
+        string currentWopDir,
+        string patchOrPackPath,
+        bool includeOptionalInfantry,
+        DiffRetentionSelection? previousSelection = null,
+        string? keepPatternText = null,
+        bool keepAllDeleted = false,
+        bool cleanAllLocalExtra = false,
+        int maxParallelism = 0,
+        IProgress<ProgressUpdate>? progress = null,
+        CancellationToken ct = default)
+    {
+        string wopRoot = Path.GetFullPath(currentWopDir).TrimEnd(Path.DirectorySeparatorChar);
+        if (!Directory.Exists(wopRoot))
+            throw new DirectoryNotFoundException($"当前 WOP 目录不存在: {wopRoot}");
+
+        using var reader = WtPackReader.Open(patchOrPackPath);
+        var targetRecipe = reader.GetEmbeddedRecipes().FirstOrDefault()
+            ?? throw new InvalidDataException($"补丁包中未包含目标版本配方: {patchOrPackPath}");
+
+        var deletedSet = reader.DeletedPaths
+            .Where(WopDeltaEngine.IsSafeToDeleteOnMigration)
+            .ToHashSet(StringComparer.OrdinalIgnoreCase);
+
+        var targetByPath = targetRecipe.Files.ToDictionary(f => f.RelPath, StringComparer.OrdinalIgnoreCase);
+        var keepPatterns = ParsePatterns(keepPatternText);
+
+        // 1. Enumerate local WOP files (skipping protected runtime/cache/Save/Mod dirs)
+        var localFiles = await Task.Run(() =>
+        {
+            var list = new List<(string RelPosix, string FullPath, long Size)>();
+            EnumerateLocalWopForUpgradeDiff(wopRoot, wopRoot, list, ct);
+            return list;
+        }, ct);
+
+        var localByPath = localFiles.ToDictionary(x => x.RelPosix, StringComparer.OrdinalIgnoreCase);
+        var items = new List<DiffFileEntry>();
+        int unchangedCount = 0;
+        long unchangedBytes = 0;
+
+        int totalChecks = targetRecipe.Files.Count + localFiles.Count;
+        int checkedCount = 0;
+        long bytesChecked = 0;
+        long totalBytes = targetRecipe.TotalBytes;
+
+        // 2. Check target recipe files against local WOP
+        int degree = maxParallelism > 0 ? maxParallelism : Math.Clamp(Environment.ProcessorCount, 4, 8);
+        var recipeDiffs = new DiffFileEntry?[targetRecipe.Files.Count];
+
+        await Parallel.ForEachAsync(
+            Enumerable.Range(0, targetRecipe.Files.Count),
+            new ParallelOptions { MaxDegreeOfParallelism = degree, CancellationToken = ct },
+            (idx, _) =>
+            {
+                var entry = targetRecipe.Files[idx];
+                string fullLocal = Path.Combine(wopRoot, entry.RelPath.Replace('/', Path.DirectorySeparatorChar));
+                bool existsLocal = File.Exists(fullLocal);
+
+                if (existsLocal)
+                {
+                    var fi = new FileInfo(fullLocal);
+                    bool same = fi.Length == entry.Size
+                        && Hashing.ComputeQuickHash(fullLocal, fi.Length).Equals(entry.QuickHash, StringComparison.OrdinalIgnoreCase);
+
+                    if (same)
+                    {
+                        Interlocked.Increment(ref unchangedCount);
+                        Interlocked.Add(ref unchangedBytes, entry.Size);
+                    }
+                    else
+                    {
+                        bool defaultKeep = entry.Role == FileRole.UserInit; // UserInit defaults to keeping local
+                        bool keep = defaultKeep;
+                        if (keepPatterns.Count > 0 && MatchesAnyPattern(entry.RelPath, keepPatterns))
+                            keep = true;
+                        if (previousSelection != null && previousSelection.HasExplicitFileChoices)
+                            keep = previousSelection.KeepLocalRelPaths.Contains(entry.RelPath);
+
+                        recipeDiffs[idx] = new DiffFileEntry
+                        {
+                            RelPath = entry.RelPath,
+                            Category = DiffFileCategory.Modified,
+                            Role = entry.Role,
+                            Size = entry.Size,
+                            SecondarySize = fi.Length,
+                            Sha256 = entry.Sha256,
+                            LocalFullPath = fullLocal,
+                            Keep = keep,
+                            DefaultKeep = defaultKeep,
+                            Notes = entry.Role == FileRole.UserInit
+                                ? $"用户配置文件差异（本地 {Hashing.FormatBytes(fi.Length)}）"
+                                : $"本地 {Hashing.FormatBytes(fi.Length)} → 目标 {Hashing.FormatBytes(entry.Size)}"
+                        };
+                    }
+                }
+                else
+                {
+                    bool isInfantry = entry.Role == FileRole.OptionalDlc;
+                    bool defaultKeep = !isInfantry || includeOptionalInfantry;
+                    bool keep = defaultKeep;
+                    if (previousSelection != null && previousSelection.HasExplicitFileChoices)
+                    {
+                        if (isInfantry)
+                            keep = previousSelection.ForceIncludeOptionalRelPaths.Contains(entry.RelPath);
+                        else if (previousSelection.ExcludedRelPaths.Contains(entry.RelPath))
+                            keep = false;
+                    }
+
+                    recipeDiffs[idx] = new DiffFileEntry
+                    {
+                        RelPath = entry.RelPath,
+                        Category = isInfantry ? DiffFileCategory.OptionalDlc : DiffFileCategory.Added,
+                        Role = entry.Role,
+                        Size = entry.Size,
+                        Sha256 = entry.Sha256,
+                        Keep = keep,
+                        DefaultKeep = defaultKeep,
+                        Notes = isInfantry ? "可选步兵新增文件" : "目标版本新增文件"
+                    };
+                }
+
+                int c = Interlocked.Increment(ref checkedCount);
+                long b = Interlocked.Add(ref bytesChecked, entry.Size);
+                if (c % 200 == 0 || c == targetRecipe.Files.Count)
+                    progress?.Report(new ProgressUpdate("diff_scan", c, totalChecks, b, totalBytes, entry.RelPath));
+
+                return ValueTask.CompletedTask;
+            });
+
+        foreach (var d in recipeDiffs)
+        {
+            if (d != null) items.Add(d);
+        }
+
+        // 3. Check local files NOT in target recipe -> Deleted (in patch DeletedPaths) or LocalExtra
+        foreach (var (rel, fullPath, size) in localFiles)
+        {
+            ct.ThrowIfCancellationRequested();
+            if (targetByPath.ContainsKey(rel)) continue;
+            if (!WopDeltaEngine.IsSafeToDeleteOnMigration(rel)) continue;
+            if (rel.Equals("wtsynth_state.json", StringComparison.OrdinalIgnoreCase)) continue;
+
+            var (role, _) = Classification.ClassifyWopFile(rel);
+            bool isPatchDeleted = deletedSet.Contains(rel);
+
+            if (isPatchDeleted)
+            {
+                bool defaultKeep = keepAllDeleted;
+                bool keep = defaultKeep;
+                if (keepPatterns.Count > 0 && MatchesAnyPattern(rel, keepPatterns))
+                    keep = true;
+                if (previousSelection != null && previousSelection.HasExplicitFileChoices)
+                    keep = previousSelection.KeepLocalRelPaths.Contains(rel);
+
+                items.Add(new DiffFileEntry
+                {
+                    RelPath = rel,
+                    Category = DiffFileCategory.Deleted,
+                    Role = role,
+                    Size = size,
+                    LocalFullPath = fullPath,
+                    Keep = keep,
+                    DefaultKeep = defaultKeep,
+                    Notes = "补丁包标记清理的旧版废弃文件"
+                });
+            }
+            else
+            {
+                bool defaultKeep = !cleanAllLocalExtra;
+                bool keep = defaultKeep;
+                if (keepPatterns.Count > 0 && MatchesAnyPattern(rel, keepPatterns))
+                    keep = true;
+                if (previousSelection != null && previousSelection.HasExplicitFileChoices)
+                    keep = !previousSelection.DeleteLocalExtraRelPaths.Contains(rel);
+
+                items.Add(new DiffFileEntry
+                {
+                    RelPath = rel,
+                    Category = DiffFileCategory.LocalExtra,
+                    Role = role,
+                    Size = size,
+                    LocalFullPath = fullPath,
+                    Keep = keep,
+                    DefaultKeep = defaultKeep,
+                    Notes = "本地额外/自定义文件（不在目标版本清单中）"
+                });
+            }
+        }
+
+        // Sort: Deleted & LocalExtra & Modified first for immediate visibility, then by size descending
+        items.Sort((a, b) =>
+        {
+            int pa = UpgradeCategoryPriority(a.Category);
+            int pb = UpgradeCategoryPriority(b.Category);
+            if (pa != pb) return pa.CompareTo(pb);
+            int sz = b.Size.CompareTo(a.Size);
+            return sz != 0 ? sz : StringComparer.OrdinalIgnoreCase.Compare(a.RelPath, b.RelPath);
+        });
+
+        string srcVer = reader.SourceWopVersion ?? "当前本地 WOP";
+        return new DiffScanResult
+        {
+            Context = DiffScanContext.WopUpgradeMigration,
+            SourceVersion = srcVer,
+            TargetVersion = targetRecipe.WopVersion,
+            HeaderSummary = $"版本更迭差异扫描：{srcVer} → {targetRecipe.WopVersion} · 一致未变 {unchangedCount} 个文件 ({Hashing.FormatBytes(unchangedBytes)})",
+            Items = items,
+            UnchangedOrMatchedCount = unchangedCount,
+            UnchangedOrMatchedBytes = unchangedBytes
+        };
+    }
+
+    private static int UpgradeCategoryPriority(DiffFileCategory cat) => cat switch
+    {
+        DiffFileCategory.Deleted => 0,
+        DiffFileCategory.LocalExtra => 1,
+        DiffFileCategory.Modified => 2,
+        DiffFileCategory.Added => 3,
+        DiffFileCategory.OptionalDlc => 4,
+        _ => 5
+    };
+
+    private static void EnumerateLocalWopForUpgradeDiff(
+        string root,
+        string currentDir,
+        List<(string RelPosix, string FullPath, long Size)> output,
+        CancellationToken ct)
+    {
+        foreach (string file in Directory.EnumerateFiles(currentDir))
+        {
+            ct.ThrowIfCancellationRequested();
+            string rel = Path.GetRelativePath(root, file).Replace('\\', '/');
+            if (Classification.ShouldExcludeDuringIngest(rel, includePersonalSaves: false)) continue;
+            if (!WopDeltaEngine.IsSafeToDeleteOnMigration(rel)) continue;
+            var fi = new FileInfo(file);
+            output.Add((rel, file, fi.Length));
+        }
+
+        foreach (string dir in Directory.EnumerateDirectories(currentDir))
+        {
+            ct.ThrowIfCancellationRequested();
+            string relDir = Path.GetRelativePath(root, dir).Replace('\\', '/');
+            if (Classification.ShouldSkipWopDirectory(relDir, includePersonalSaves: false)) continue;
+            string low = relDir.ToLowerInvariant();
+            if (low == "save" || low.StartsWith("save/") || low == "mod" || low.StartsWith("mod/")) continue;
+            EnumerateLocalWopForUpgradeDiff(root, dir, output, ct);
+        }
+    }
+
+    private static async Task<RecipeDocument> LoadWopSourceRecipeAsync(
+        string inputPath,
+        string? recipeOverridePath,
+        bool includePersonalSaves,
+        int maxParallelism,
+        IProgress<ProgressUpdate>? progress,
+        CancellationToken ct)
+    {
+        if (!Directory.Exists(inputPath) && WtPackVolumeResolver.IsWtPackOrVolumePath(inputPath) && WtPackVolumeResolver.Exists(inputPath))
+        {
+            using var reader = WtPackReader.Open(inputPath);
+            return reader.GetEmbeddedRecipes().FirstOrDefault()
+                ?? throw new InvalidDataException($"Source .wtpack contains no embedded recipe: {inputPath}");
+        }
+        if (Directory.Exists(inputPath))
+        {
+            return !string.IsNullOrEmpty(recipeOverridePath) && File.Exists(recipeOverridePath)
+                ? await Task.Run(() => RecipeSerializer.LoadAny(recipeOverridePath), ct)
+                : await RecipeSerializer.IngestOfflineDirectoryAsync(
+                    inputPath,
+                    includePersonalSaves: includePersonalSaves,
+                    maxParallelism: maxParallelism,
+                    progress: progress,
+                    ct: ct);
+        }
+        throw new FileNotFoundException($"WOP path not found: {inputPath}");
+    }
+}

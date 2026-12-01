@@ -52,6 +52,19 @@ public partial class MainWindow : Window
     private VerifyReport? _lastVerifyReport;
     private CancellationTokenSource? _cts;
 
+    // Advanced diff file retention selections & scan caches
+    private DiffRetentionSelection? _synthDiffSelection;
+    private DiffRetentionSelection? _packDiffSelection;
+    private List<(RecipeDocument Recipe, string GoldenDir)>? _packCachedSources;
+    private DiffRetentionSelection? _deltaDiffSelection;
+    private RecipeDocument? _deltaCachedSrcRecipe;
+    private RecipeDocument? _deltaCachedDstRecipe;
+    private string? _deltaCachedSrcKey;
+    private string? _deltaCachedDstKey;
+    private DiffRetentionSelection? _migrateDiffSelection;
+    private HashSet<string>? _synthSelectedSaveAccounts;
+    private HashSet<string>? _migrateSelectedSaveAccounts;
+
     public MainWindow()
     {
         InitializeComponent();
@@ -396,6 +409,350 @@ public partial class MainWindow : Window
         return CompressionLevel.Fastest;
     }
 
+    private static int ReadParallelism(ComboBox? combo)
+    {
+        if (combo?.SelectedItem is ComboBoxItem item && item.Tag is string tag && int.TryParse(tag, out int n))
+            return n;
+        return 0;
+    }
+
+    private static DiffRetentionSelection? CloneAndAugmentSelection(
+        DiffRetentionSelection? baseSel,
+        DiffScanContext context,
+        string? patternText,
+        bool keepAllDeleted = false,
+        bool cleanAllLocalExtra = false)
+    {
+        var patterns = DiffFileManager.ParsePatterns(patternText);
+        if (baseSel == null && patterns.Count == 0 && !keepAllDeleted && !cleanAllLocalExtra)
+            return null;
+
+        var sel = new DiffRetentionSelection
+        {
+            ExcludedRelPaths = baseSel != null ? new HashSet<string>(baseSel.ExcludedRelPaths, StringComparer.OrdinalIgnoreCase) : new(StringComparer.OrdinalIgnoreCase),
+            KeepLocalRelPaths = baseSel != null ? new HashSet<string>(baseSel.KeepLocalRelPaths, StringComparer.OrdinalIgnoreCase) : new(StringComparer.OrdinalIgnoreCase),
+            ForceIncludeOptionalRelPaths = baseSel != null ? new HashSet<string>(baseSel.ForceIncludeOptionalRelPaths, StringComparer.OrdinalIgnoreCase) : new(StringComparer.OrdinalIgnoreCase),
+            DeleteLocalExtraRelPaths = baseSel != null ? new HashSet<string>(baseSel.DeleteLocalExtraRelPaths, StringComparer.OrdinalIgnoreCase) : new(StringComparer.OrdinalIgnoreCase),
+            CarryOverLocalRelPaths = baseSel != null ? new HashSet<string>(baseSel.CarryOverLocalRelPaths, StringComparer.OrdinalIgnoreCase) : new(StringComparer.OrdinalIgnoreCase),
+            KeepAllDeletedFiles = keepAllDeleted || (baseSel?.KeepAllDeletedFiles == true),
+            CleanAllLocalExtraFiles = cleanAllLocalExtra || (baseSel?.CleanAllLocalExtraFiles == true),
+            TotalScannedDiffCount = baseSel?.TotalScannedDiffCount ?? 0,
+            HasExplicitFileChoices = baseSel?.HasExplicitFileChoices == true
+        };
+
+        if (context == DiffScanContext.WopUpgradeMigration)
+            sel.KeepPatterns = patterns;
+        else
+            sel.ExcludePatterns = patterns;
+
+        return sel;
+    }
+
+    private DiffRetentionSelection? BuildSynthDiffSelection() => CloneAndAugmentSelection(
+        _synthDiffSelection,
+        DiffScanContext.WopUpgradeMigration,
+        SynthKeepPatternBox?.Text,
+        keepAllDeleted: SynthKeepDeletedCheck?.IsChecked == true,
+        cleanAllLocalExtra: SynthCleanExtraCheck?.IsChecked == true);
+
+    private DiffRetentionSelection? BuildPackDiffSelection() => CloneAndAugmentSelection(
+        _packDiffSelection,
+        DiffScanContext.OnlinePackCreation,
+        PackExcludePatternBox?.Text);
+
+    private DiffRetentionSelection? BuildDeltaDiffSelection() => CloneAndAugmentSelection(
+        _deltaDiffSelection,
+        DiffScanContext.DeltaPackCreation,
+        DeltaExcludePatternBox?.Text,
+        keepAllDeleted: DeltaKeepDeletedCheck?.IsChecked == true);
+
+    private DiffRetentionSelection? BuildMigrateDiffSelection() => CloneAndAugmentSelection(
+        _migrateDiffSelection,
+        DiffScanContext.WopUpgradeMigration,
+        MigrateKeepPatternBox?.Text,
+        keepAllDeleted: MigrateKeepDeletedCheck?.IsChecked == true,
+        cleanAllLocalExtra: MigrateCleanExtraCheck?.IsChecked == true);
+
+    private SaveInheritanceOptions BuildSynthSaveOptions(string? fallbackSourceWop)
+    {
+        string tag = (SaveModeCombo.SelectedItem as ComboBoxItem)?.Tag as string ?? "None";
+        string customSrc = SynthSaveSourceBox?.Text?.Trim() ?? "";
+        var mode = tag switch
+        {
+            "Inherit" or "InheritBackup" => !string.IsNullOrWhiteSpace(customSrc)
+                ? SaveInheritanceMode.InheritFromCustomDir
+                : SaveInheritanceMode.InheritFromSourceWop,
+            "StarterEmpty" => SaveInheritanceMode.TemplateStarterEmpty,
+            "FullUnlock" => SaveInheritanceMode.TemplateFullUnlock,
+            _ => SaveInheritanceMode.None
+        };
+
+        return new SaveInheritanceOptions
+        {
+            Mode = mode,
+            CustomSourcePath = !string.IsNullOrWhiteSpace(customSrc) ? customSrc : fallbackSourceWop,
+            BackupBeforeInPlaceUpgrade = tag == "InheritBackup",
+            InheritClientConfigBlk = SynthInheritConfigCheck?.IsChecked == true,
+            InheritModDirectory = SynthInheritModCheck?.IsChecked == true,
+            InheritOfflineNativeSaves = true,
+            OverwriteExistingAccounts = SynthOverwriteSaveCheck?.IsChecked == true,
+            SelectedAccounts = _synthSelectedSaveAccounts
+        };
+    }
+
+    private SaveInheritanceOptions BuildMigrateSaveOptions()
+    {
+        string tag = (MigrateSaveInheritCombo.SelectedItem as ComboBoxItem)?.Tag as string ?? "InheritSource";
+        var mode = tag switch
+        {
+            "InheritSource" or "InheritSourceWithBackup" => SaveInheritanceMode.InheritFromSourceWop,
+            "InheritCustom" => SaveInheritanceMode.InheritFromCustomDir,
+            "StarterEmpty" => SaveInheritanceMode.TemplateStarterEmpty,
+            "FullUnlock" => SaveInheritanceMode.TemplateFullUnlock,
+            _ => SaveInheritanceMode.None
+        };
+
+        return new SaveInheritanceOptions
+        {
+            Mode = mode,
+            CustomSourcePath = MigrateCustomSaveSourceBox?.Text?.Trim(),
+            BackupBeforeInPlaceUpgrade = tag == "InheritSourceWithBackup",
+            InheritClientConfigBlk = MigrateInheritConfigCheck?.IsChecked == true,
+            InheritModDirectory = MigrateInheritModCheck?.IsChecked == true,
+            InheritOfflineNativeSaves = true,
+            OverwriteExistingAccounts = MigrateOverwriteSaveCheck?.IsChecked == true,
+            SelectedAccounts = _migrateSelectedSaveAccounts
+        };
+    }
+
+    private static string FormatSaveInheritanceSummary(SaveInheritanceResult? res)
+    {
+        if (res == null || res.Mode == SaveInheritanceMode.None) return "";
+
+        var lines = new List<string>();
+        if (!string.IsNullOrEmpty(res.BackupDirectory))
+            lines.Add($"存档已自动备份至：{Path.GetFileName(res.BackupDirectory)}");
+
+        if (res.TemplateResult != null)
+        {
+            if (res.TemplateResult.SkippedBecauseExists)
+                lines.Add($"存档提示：Save/{res.TemplateResult.AccountName} 已存在，已自动保留原存档。");
+            else
+            {
+                string label = res.TemplateResult.Mode == SaveTemplateMode.StarterEmpty ? "初始空存档" : "全解锁存档";
+                lines.Add($"已新建{label}：Save/{res.TemplateResult.AccountName}（账号/密码均为 {res.TemplateResult.AccountName}）");
+            }
+        }
+        else if (res.WasInPlacePreserved)
+        {
+            string accText = res.InheritedAccounts.Count > 0 ? string.Join(", ", res.InheritedAccounts) : "当前存档目录";
+            lines.Add($"原地保留存档：{accText}");
+        }
+        else
+        {
+            if (res.InheritedAccounts.Count > 0)
+                lines.Add($"已继承存档账号：{string.Join(", ", res.InheritedAccounts)}（{res.FilesCopied} 文件, {Hashing.FormatBytes(res.BytesCopied)}）");
+            if (res.SkippedExistingAccounts.Count > 0)
+                lines.Add($"已跳过目标同名存档：{string.Join(", ", res.SkippedExistingAccounts)}");
+            var extras = new List<string>();
+            if (res.CopiedConfigBlk) extras.Add("config.blk");
+            if (res.CopiedNativeSaveFiles > 0) extras.Add($"native存档({res.CopiedNativeSaveFiles})");
+            if (res.CopiedModFiles > 0) extras.Add($"Mod({res.CopiedModFiles})");
+            if (extras.Count > 0)
+                lines.Add($"同步继承：{string.Join("、", extras)}");
+            if (res.InheritedAccounts.Count == 0 && res.SkippedExistingAccounts.Count == 0 && res.FilesCopied == 0)
+                lines.Add("存档继承：源目录中未检测到可复制的账号存档");
+        }
+
+        return lines.Count > 0 ? "\n" + string.Join("\n", lines) : "";
+    }
+
+    private static void RefreshSaveAccountsHint(string? path, TextBlock? hintBlock)
+    {
+        if (hintBlock == null) return;
+        if (string.IsNullOrWhiteSpace(path) || !Directory.Exists(path))
+        {
+            hintBlock.Text = "";
+            return;
+        }
+        try
+        {
+            var accounts = SaveInheritanceManager.ListSaveAccounts(path);
+            if (accounts.Count == 0)
+            {
+                hintBlock.Text = "未检测到账号存档";
+                hintBlock.Foreground = new SolidColorBrush(Color.FromRgb(100, 116, 139));
+            }
+            else
+            {
+                string names = string.Join(", ", accounts.Take(3).Select(a => a.AccountName));
+                if (accounts.Count > 3) names += $" 等{accounts.Count}个";
+                hintBlock.Text = $"存档({accounts.Count}): {names}";
+                hintBlock.Foreground = new SolidColorBrush(Color.FromRgb(15, 118, 110));
+                hintBlock.ToolTip = string.Join("\n", accounts.Select(a => $"{a.AccountName} ({a.FileCount} 文件, {Hashing.FormatBytes(a.TotalBytes)})"));
+            }
+        }
+        catch
+        {
+            hintBlock.Text = "";
+        }
+    }
+
+    private void OnSynthSaveModeChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (SynthSaveSourcePanel == null || SynthSaveSourceLabel == null || SynthSaveSourceBtn == null) return;
+        string tag = (SaveModeCombo.SelectedItem as ComboBoxItem)?.Tag as string ?? "None";
+        bool isInherit = tag is "Inherit" or "InheritBackup";
+        var vis = isInherit ? Visibility.Visible : Visibility.Collapsed;
+        SynthSaveSourceLabel.Visibility = vis;
+        SynthSaveSourcePanel.Visibility = vis;
+        SynthSaveSourceBtn.Visibility = vis;
+
+        if (isInherit && string.IsNullOrWhiteSpace(SynthSaveSourceBox.Text))
+        {
+            string? autoWop = _donors.FirstOrDefault(d => Directory.Exists(Path.Combine(d, "Save")))
+                ?? (Directory.Exists(Path.Combine(TargetDirBox.Text.Trim(), "Save")) ? TargetDirBox.Text.Trim() : null);
+            if (!string.IsNullOrEmpty(autoWop))
+                SynthSaveSourceBox.Text = autoWop;
+        }
+        RefreshSaveAccountsHint(
+            !string.IsNullOrWhiteSpace(SynthSaveSourceBox.Text) ? SynthSaveSourceBox.Text.Trim() : TargetDirBox.Text.Trim(),
+            SynthSaveAccountsHint);
+    }
+
+    private void OnSynthSaveSourceChanged(object sender, TextChangedEventArgs e)
+    {
+        _synthSelectedSaveAccounts = null;
+        RefreshSaveAccountsHint(SynthSaveSourceBox.Text.Trim(), SynthSaveAccountsHint);
+    }
+
+    private void OnBrowseSynthSaveSource(object sender, RoutedEventArgs e)
+    {
+        var dlg = new OpenFolderDialog { Title = "选择旧版 WOP 根目录或 Save 存档目录" };
+        if (dlg.ShowDialog() == true)
+            SynthSaveSourceBox.Text = dlg.FolderName;
+    }
+
+    private void OnSynthSelectSaveAccountsClick(object sender, RoutedEventArgs e)
+    {
+        string? src = !string.IsNullOrWhiteSpace(SynthSaveSourceBox.Text)
+            ? SynthSaveSourceBox.Text.Trim()
+            : (_donors.FirstOrDefault(d => Directory.Exists(Path.Combine(d, "Save"))) ?? TargetDirBox.Text.Trim());
+        if (string.IsNullOrWhiteSpace(src) || !Directory.Exists(src))
+        {
+            MessageBox.Show("请先选择有效的旧版 WOP 目录或 Save 文件夹。", "提示", MessageBoxButton.OK, MessageBoxImage.Information);
+            return;
+        }
+        var accounts = SaveInheritanceManager.ListSaveAccounts(src);
+        if (accounts.Count == 0)
+        {
+            MessageBox.Show($"在目录中未检测到任何 Save 账号文件夹：\n{src}", "提示", MessageBoxButton.OK, MessageBoxImage.Information);
+            return;
+        }
+        var dlg = new SaveAccountSelectionWindow(src, accounts, _synthSelectedSaveAccounts) { Owner = this };
+        if (dlg.ShowDialog() == true)
+        {
+            _synthSelectedSaveAccounts = dlg.SelectedAccounts;
+            SynthSaveAccountsHint.Text = _synthSelectedSaveAccounts == null
+                ? $"已选全部 {accounts.Count} 个账号"
+                : $"已选 {_synthSelectedSaveAccounts.Count}/{accounts.Count} 个账号";
+            Log($"[存档账号复选] {SynthSaveAccountsHint.Text}");
+        }
+    }
+
+    private async void OnSynthScanDiffsClick(object sender, RoutedEventArgs e) => await TryOpenSynthDiffDialogAsync();
+
+    private async Task<bool> TryOpenSynthDiffDialogAsync()
+    {
+        string packPath = PackPathBox.Text.Trim();
+        if (string.IsNullOrWhiteSpace(packPath) || !WtPackVolumeResolver.Exists(packPath))
+        {
+            MessageBox.Show("请先选择有效的补丁/升降级包 (.wtpack 或分卷)。", "提示", MessageBoxButton.OK, MessageBoxImage.Warning);
+            return false;
+        }
+
+        string targetDir = TargetDirBox.Text.Trim();
+        string? wopDir = (!string.IsNullOrWhiteSpace(targetDir) && Directory.Exists(Path.Combine(targetDir, "client")))
+            ? targetDir
+            : _donors.FirstOrDefault(d => Directory.Exists(Path.Combine(d, "client")));
+
+        if (string.IsNullOrWhiteSpace(wopDir) || !Directory.Exists(wopDir))
+        {
+            MessageBox.Show("未检测到本地已有 WOP 目录。\n请将“目标/当前 WOP”指向现有 WOP 目录，或在素材列表中添加旧版 WOP 目录后再搜索差异文件。", "提示", MessageBoxButton.OK, MessageBoxImage.Information);
+            return false;
+        }
+
+        SetBusy(true);
+        _cts = new CancellationTokenSource();
+        var sw = Stopwatch.StartNew();
+        var progress = CreateUiProgress(sw);
+        try
+        {
+            Log($"正在扫描差异文件: {wopDir} vs {Path.GetFileName(packPath)}");
+            var scan = await DiffFileManager.ScanUpgradeMigrationDiffsAsync(
+                wopDir,
+                packPath,
+                includeOptionalInfantry: IncludeInfantryCheck.IsChecked == true,
+                previousSelection: _synthDiffSelection,
+                keepPatternText: SynthKeepPatternBox.Text,
+                keepAllDeleted: SynthKeepDeletedCheck.IsChecked == true,
+                cleanAllLocalExtra: SynthCleanExtraCheck.IsChecked == true,
+                maxParallelism: ReadParallelism(SynthParallelCombo),
+                progress: progress,
+                ct: _cts.Token);
+
+            sw.Stop();
+            SetBusy(false);
+
+            var dlg = new DiffSelectionWindow(scan, SynthKeepPatternBox.Text) { Owner = this };
+            if (dlg.ShowDialog() == true)
+            {
+                if (dlg.ShouldSyncWildcardBack)
+                    SynthKeepPatternBox.Text = dlg.ResultWildcardPattern;
+
+                _synthDiffSelection = DiffFileManager.BuildSelectionFromEntries(
+                    DiffScanContext.WopUpgradeMigration,
+                    dlg.ResultEntries,
+                    excludeOrKeepPatternText: SynthKeepPatternBox.Text,
+                    keepAllDeleted: SynthKeepDeletedCheck.IsChecked == true,
+                    cleanAllLocalExtra: SynthCleanExtraCheck.IsChecked == true);
+                SynthEnableDiffReviewCheck.IsChecked = true;
+                string summary = _synthDiffSelection.FormatSummary(DiffScanContext.WopUpgradeMigration);
+                SynthDiffSummaryText.Text = summary;
+                Log($"[差异文件定制] {summary}");
+                return true;
+            }
+            return false;
+        }
+        catch (OperationCanceledException)
+        {
+            Log("差异文件扫描已取消。");
+            return false;
+        }
+        catch (Exception ex)
+        {
+            Log($"[错误] 差异文件扫描失败: {ex.Message}");
+            MessageBox.Show($"差异文件扫描失败：{ex.Message}", "错误", MessageBoxButton.OK, MessageBoxImage.Error);
+            return false;
+        }
+        finally
+        {
+            sw.Stop();
+            SetBusy(false);
+        }
+    }
+
+    private void OnSynthResetDiffsClick(object sender, RoutedEventArgs e)
+    {
+        _synthDiffSelection = null;
+        SynthEnableDiffReviewCheck.IsChecked = false;
+        SynthKeepDeletedCheck.IsChecked = false;
+        SynthCleanExtraCheck.IsChecked = false;
+        SynthKeepPatternBox.Text = "";
+        SynthDiffSummaryText.Text = "未定制（升级/覆写时按默认差异策略执行）";
+        Log("已重置一键合成/升降级页的差异文件保留定制。");
+    }
+
     private async void OnPlanClick(object sender, RoutedEventArgs e) => await RunPlanOrSynthesizeAsync(execute: false);
     private async void OnSynthesizeClick(object sender, RoutedEventArgs e) => await RunPlanOrSynthesizeAsync(execute: true);
 
@@ -415,10 +772,25 @@ public partial class MainWindow : Window
         }
 
         string packPath = PackPathBox.Text.Trim();
+        // If user checked "执行前弹出差异文件复选窗口" and hasn't reviewed yet, open the diff dialog before executing
+        if (execute && onlyPaths == null && SynthEnableDiffReviewCheck?.IsChecked == true && _synthDiffSelection == null)
+        {
+            bool hasExistingWop = Directory.Exists(Path.Combine(targetDir, "client"))
+                || _donors.Any(d => Directory.Exists(Path.Combine(d, "client")));
+            if (hasExistingWop && !string.IsNullOrEmpty(packPath) && WtPackVolumeResolver.Exists(packPath))
+            {
+                if (!await TryOpenSynthDiffDialogAsync())
+                    return;
+            }
+        }
+
         ReuseMode reuseMode = ReadReuseModeFromCombo(SynthReuseModeCombo);
         bool includeInf = IncludeInfantryCheck.IsChecked == true;
         bool forceCopy = ForceCopyCheck.IsChecked == true;
         bool overwriteCfg = OverwriteConfigCheck.IsChecked == true;
+        bool verifySha = SynthVerifyShaCheck?.IsChecked != false;
+        int maxParallel = ReadParallelism(SynthParallelCombo);
+        var synthDiffSelection = BuildSynthDiffSelection();
         var donors = _donors.ToList();
 
         SetBusy(true);
@@ -441,29 +813,36 @@ public partial class MainWindow : Window
                 if (targetHasWop)
                 {
                     Log($"检测到目标目录已有 WOP，将按原地升级/降级更迭处理: {targetDir}");
-                    await deltaPool.AddDonorDirectoryAsync(targetDir, label: "target_wop", progress: progress, ct: _cts.Token);
+                    await deltaPool.AddDonorDirectoryAsync(targetDir, label: "target_wop", maxParallelism: maxParallel, progress: progress, ct: _cts.Token);
                 }
                 foreach (string d in donors)
                 {
                     if (Path.GetFullPath(d).Equals(Path.GetFullPath(targetDir), StringComparison.OrdinalIgnoreCase)) continue;
                     Log($"正在扫描辅助素材目录: {d}");
-                    await deltaPool.AddDonorDirectoryAsync(d, cacheFilePath: cacheFileDelta, progress: progress, ct: _cts.Token);
+                    await deltaPool.AddDonorDirectoryAsync(d, cacheFilePath: cacheFileDelta, maxParallelism: maxParallel, progress: progress, ct: _cts.Token);
                 }
 
-                string baseWopDir = targetHasWop ? targetDir : (donors.FirstOrDefault() ?? targetDir);
+                string baseWopDir = targetHasWop ? targetDir : (donors.FirstOrDefault(d => Directory.Exists(Path.Combine(d, "client"))) ?? donors.FirstOrDefault() ?? targetDir);
+                var saveOpts = BuildSynthSaveOptions(baseWopDir);
+
                 var mPlan = await Task.Run(() => WopDeltaEngine.BuildMigrationPlan(
                     deltaReader, deltaPool, baseWopDir, targetDir,
                     includeOptionalInfantry: includeInf,
                     forceCopy: forceCopy,
-                    overwriteUserInit: overwriteCfg), _cts.Token);
+                    overwriteUserInit: overwriteCfg,
+                    diffSelection: synthDiffSelection,
+                    saveOptions: saveOpts), _cts.Token);
 
                 string mModeStr = mPlan.IsInPlace ? "原地升级/降级更迭" : $"新目录双版本共存 -> {mPlan.TargetDirectory}";
+                string advNote = (mPlan.KeptLocalOverrideCount > 0 || mPlan.SkippedAddedCount > 0 || mPlan.ExtraFilesToCarryOver.Count > 0)
+                    ? $" | 差异定制(留本地:{mPlan.KeptLocalOverrideCount}, 跳新增:{mPlan.SkippedAddedCount}, 携带额外:{mPlan.ExtraFilesToCarryOver.Count})"
+                    : "";
                 string mSummary =
                     $"[{mModeStr}] 版本变迁: {mPlan.ExpectedSourceVersion ?? "当前版"} → {mPlan.TargetWopVersion} | " +
                     $"保留未变: {mPlan.KeepInPlaceCount} | 硬链接复用: {mPlan.ReuseHardlinkCount} ({Hashing.FormatBytes(mPlan.ReuseHardlinkBytes)}) | " +
                     $"补丁包写入: {mPlan.ExtractCount} ({Hashing.FormatBytes(mPlan.ExtractBytes)}) | " +
                     $"清理废弃旧文件: {mPlan.FilesToDelete.Count} | 跳过可选步兵: {mPlan.SkipOptionalCount} | " +
-                    $"缺失: {mPlan.MissingCount} ({Hashing.FormatBytes(mPlan.MissingBytes)})";
+                    $"缺失: {mPlan.MissingCount} ({Hashing.FormatBytes(mPlan.MissingBytes)}){advNote}";
 
                 PlanSummaryText.Text = mSummary;
                 Log(mSummary);
@@ -485,17 +864,30 @@ public partial class MainWindow : Window
 
                 if (mPlan.IsInPlace)
                 {
+                    string backupLine = saveOpts.BackupBeforeInPlaceUpgrade ? "\n（将在变更前自动备份原 Save 存档目录）" : "";
                     var confirm = MessageBox.Show(
-                        $"即将在当前 WOP 目录原地执行版本更迭：\n{mPlan.TargetDirectory}\n\n目标版本：{mPlan.TargetWopVersion}\n将写入 {mPlan.ExtractCount} 个更新文件，清理 {mPlan.FilesToDelete.Count} 个旧版本废弃文件。\n（Save 存档与 Mod 目录受严格保护，且不会污染正版硬链接）\n\n是否继续？",
+                        $"即将在当前 WOP 目录原地执行版本更迭：\n{mPlan.TargetDirectory}\n\n目标版本：{mPlan.TargetWopVersion}\n将写入 {mPlan.ExtractCount} 个更新文件，清理 {mPlan.FilesToDelete.Count} 个旧版本/选中废弃文件。\n（Save 存档与 Mod 目录受严格保护，且不会污染正版硬链接）{backupLine}\n\n是否继续？",
                         "确认执行原地升级/降级", MessageBoxButton.YesNo, MessageBoxImage.Question);
                     if (confirm != MessageBoxResult.Yes) return;
                 }
 
                 Log($"开始执行 WOP 版本更迭 [{mModeStr}] -> {mPlan.TargetDirectory}");
-                var mRes = await WopDeltaEngine.ApplyMigrationAsync(mPlan, deltaReader, progress: progress, ct: _cts.Token);
-                Log($"更迭完成！耗时 {mRes.ElapsedSeconds}s | 当前版本: {mRes.TargetWopVersion} | 保留未变 {mRes.KeptUnchangedCount} | 硬链接 {mRes.HardlinkedCount} | 写入 {mRes.ExtractedCount} | 清理旧文件 {mRes.DeletedCount}");
+                var mRes = await WopDeltaEngine.ApplyMigrationAsync(
+                    mPlan,
+                    deltaReader,
+                    maxParallelism: maxParallel,
+                    verifyExtractedSha256: verifySha,
+                    saveTemplateAssembly: Assembly.GetExecutingAssembly(),
+                    progress: progress,
+                    ct: _cts.Token);
 
-                string mSaveNote = ApplySelectedSaveTemplateIfNeeded(mRes.TargetDirectory);
+                Log($"更迭完成！耗时 {mRes.ElapsedSeconds}s | 当前版本: {mRes.TargetWopVersion} | 保留未变 {mRes.KeptUnchangedCount} | 硬链接 {mRes.HardlinkedCount} | 写入 {mRes.ExtractedCount} | 清理旧文件 {mRes.DeletedCount}" +
+                    (mRes.CarriedOverExtraCount > 0 ? $" | 携带额外文件 {mRes.CarriedOverExtraCount}" : ""));
+
+                string mSaveNote = FormatSaveInheritanceSummary(mRes.SaveResult);
+                if (!string.IsNullOrEmpty(mSaveNote))
+                    Log(mSaveNote.Trim());
+
                 VerifyTargetBox.Text = mRes.TargetDirectory;
                 MessageBox.Show(
                     $"WOP 版本更迭完成！（耗时 {mRes.ElapsedSeconds} 秒）\n\n模式：{mModeStr}\n当前版本：{mRes.TargetWopVersion}\n目标目录：{mRes.TargetDirectory}\n更新写入：{mRes.ExtractedCount} 个 | 清理旧文件：{mRes.DeletedCount} 个{mSaveNote}",
@@ -508,7 +900,7 @@ public partial class MainWindow : Window
             foreach (string d in donors)
             {
                 Log($"正在扫描素材目录: {d}");
-                await donorPool.AddDonorDirectoryAsync(d, cacheFilePath: cacheFile, progress: progress, ct: _cts.Token);
+                await donorPool.AddDonorDirectoryAsync(d, cacheFilePath: cacheFile, maxParallelism: maxParallel, progress: progress, ct: _cts.Token);
             }
 
             var plan = await Task.Run(() => Synthesizer.BuildPlan(
@@ -517,7 +909,8 @@ public partial class MainWindow : Window
                 includeOptionalInfantry: includeInf,
                 forceCopy: forceCopy,
                 overwriteExistingUserInit: overwriteCfg,
-                onlyPaths: onlyPaths), _cts.Token);
+                onlyPaths: onlyPaths,
+                diffSelection: synthDiffSelection), _cts.Token);
 
             string modeName = reuseMode == ReuseMode.BetterCompatibilityModelsOnly ? "更好兼容性(仅复用建模)" : "更小体积(全复用)";
             string fallbackNote = plan.CompatFallbackToDonorCount > 0
@@ -551,10 +944,33 @@ public partial class MainWindow : Window
             }
 
             Log($"开始执行{(onlyPaths != null ? "精准修复" : "无损合成/复写")} [{modeName}] -> {targetDir}");
-            var res = await Synthesizer.ExecuteAsync(plan, provider, progress: progress, ct: _cts.Token);
+            var res = await Synthesizer.ExecuteAsync(
+                plan,
+                provider,
+                verifyExtractedSha256: verifySha,
+                maxParallelism: maxParallel,
+                progress: progress,
+                ct: _cts.Token);
             Log($"完成！耗时 {res.ElapsedSeconds}s | 硬链接 {res.HardlinkedCount} | 复制 {res.CopiedCount} | 解压 {res.ExtractedCount} | 跳过可选 {res.SkippedOptionalCount}");
 
-            string saveNote = onlyPaths == null ? ApplySelectedSaveTemplateIfNeeded(res.TargetDirectory) : "";
+            string saveNote = "";
+            if (onlyPaths == null)
+            {
+                string? fallbackWop = donors.FirstOrDefault(d => Directory.Exists(Path.Combine(d, "Save")));
+                var saveOpts = BuildSynthSaveOptions(fallbackWop);
+                if (saveOpts.Mode != SaveInheritanceMode.None)
+                {
+                    var saveRes = await Task.Run(() => SaveInheritanceManager.ApplySaveInheritance(
+                        fallbackWop,
+                        res.TargetDirectory,
+                        saveOpts,
+                        resourceAssembly: Assembly.GetExecutingAssembly(),
+                        ct: _cts.Token), _cts.Token);
+                    saveNote = FormatSaveInheritanceSummary(saveRes);
+                    if (!string.IsNullOrEmpty(saveNote))
+                        Log(saveNote.Trim());
+                }
+            }
 
             VerifyTargetBox.Text = targetDir;
             MessageBox.Show(
@@ -590,6 +1006,7 @@ public partial class MainWindow : Window
                 return;
             }
             _packWops.Add(dlg.FolderName);
+            _packCachedSources = null;
             if (string.IsNullOrWhiteSpace(PackOutputPathBox.Text))
             {
                 string modeSuffix = ReadReuseModeFromCombo(PackReuseModeCombo) == ReuseMode.BetterCompatibilityModelsOnly ? "compat" : "smaller";
@@ -601,7 +1018,11 @@ public partial class MainWindow : Window
 
     private void OnPackRemoveWop(object sender, RoutedEventArgs e)
     {
-        if (PackWopListBox.SelectedItem is string s) _packWops.Remove(s);
+        if (PackWopListBox.SelectedItem is string s)
+        {
+            _packWops.Remove(s);
+            _packCachedSources = null;
+        }
     }
 
     private void OnPackAutoDiscoverOnline(object sender, RoutedEventArgs e)
@@ -658,6 +1079,101 @@ public partial class MainWindow : Window
             PackOutputPathBox.Text = dlg.FileName;
     }
 
+    private async void OnPackScanDiffsClick(object sender, RoutedEventArgs e) => await TryOpenPackDiffDialogAsync();
+
+    private async Task<bool> TryOpenPackDiffDialogAsync()
+    {
+        if (_packWops.Count == 0)
+        {
+            MessageBox.Show("请先至少添加一个源 WOP 完整目录。", "提示", MessageBoxButton.OK, MessageBoxImage.Warning);
+            return false;
+        }
+
+        ReuseMode reuseMode = ReadReuseModeFromCombo(PackReuseModeCombo);
+        bool includeInfantry = PackIncludeInfantryCheck.IsChecked == true;
+        bool includePersonalSaves = PackIncludePersonalSavesCheck.IsChecked == true;
+        bool ignoreCache = PackIgnoreCacheCheck.IsChecked == true;
+        int maxParallel = ReadParallelism(PackParallelCombo);
+        string existingRecipePath = PackExistingRecipeBox.Text.Trim();
+        string customVer = PackCustomVersionBox.Text.Trim();
+        string customDesc = PackCustomDescBox.Text.Trim();
+        var wopDirs = _packWops.ToList();
+        var onlineDirs = _packOnlines.ToList();
+
+        SetBusy(true);
+        _cts = new CancellationTokenSource();
+        var sw = Stopwatch.StartNew();
+        var progress = CreateUiProgress(sw);
+
+        try
+        {
+            PackLog($"正在扫描在线合成包差异文件 ({wopDirs.Count} 个 WOP vs {onlineDirs.Count} 个联机版)...");
+            var scan = await DiffFileManager.ScanOnlinePackDiffsAsync(
+                wopDirs,
+                onlineDirs,
+                reuseMode: reuseMode,
+                includeOptionalInfantry: includeInfantry,
+                includePersonalSaves: includePersonalSaves,
+                existingRecipePath: string.IsNullOrWhiteSpace(existingRecipePath) ? null : existingRecipePath,
+                customVersionText: string.IsNullOrWhiteSpace(customVer) ? null : customVer,
+                customDescription: string.IsNullOrWhiteSpace(customDesc) ? null : customDesc,
+                ignoreOnlineCache: ignoreCache,
+                previousSelection: _packDiffSelection,
+                excludePatternText: PackExcludePatternBox.Text,
+                maxParallelism: maxParallel,
+                progress: progress,
+                ct: _cts.Token);
+
+            _packCachedSources = scan.CachedOnlineSources;
+            sw.Stop();
+            SetBusy(false);
+
+            var dlg = new DiffSelectionWindow(scan, PackExcludePatternBox.Text) { Owner = this };
+            if (dlg.ShowDialog() == true)
+            {
+                if (dlg.ShouldSyncWildcardBack)
+                    PackExcludePatternBox.Text = dlg.ResultWildcardPattern;
+
+                _packDiffSelection = DiffFileManager.BuildSelectionFromEntries(
+                    DiffScanContext.OnlinePackCreation,
+                    dlg.ResultEntries,
+                    excludeOrKeepPatternText: PackExcludePatternBox.Text);
+                PackEnableDiffReviewCheck.IsChecked = true;
+                string summary = _packDiffSelection.FormatSummary(DiffScanContext.OnlinePackCreation);
+                PackDiffSummaryText.Text = summary;
+                PackLog($"[在线合成包 · 差异文件定制] {summary}");
+                return true;
+            }
+            return false;
+        }
+        catch (OperationCanceledException)
+        {
+            PackLog("差异文件扫描已取消。");
+            return false;
+        }
+        catch (Exception ex)
+        {
+            PackLog($"[错误] 差异文件扫描失败: {ex.Message}");
+            MessageBox.Show($"扫描差异文件失败：{ex.Message}", "错误", MessageBoxButton.OK, MessageBoxImage.Error);
+            return false;
+        }
+        finally
+        {
+            sw.Stop();
+            SetBusy(false);
+        }
+    }
+
+    private void OnPackResetDiffsClick(object sender, RoutedEventArgs e)
+    {
+        _packDiffSelection = null;
+        _packCachedSources = null;
+        PackEnableDiffReviewCheck.IsChecked = false;
+        PackExcludePatternBox.Text = "";
+        PackDiffSummaryText.Text = "未定制（默认保留并打包全部差异文件）";
+        PackLog("已重置在线合成包的差异文件保留定制。");
+    }
+
     private async void OnBuildPackClick(object sender, RoutedEventArgs e)
     {
         if (_packWops.Count == 0)
@@ -672,13 +1188,23 @@ public partial class MainWindow : Window
             return;
         }
 
+        if (PackEnableDiffReviewCheck?.IsChecked == true && _packDiffSelection == null)
+        {
+            if (!await TryOpenPackDiffDialogAsync())
+                return;
+        }
+
         ReuseMode reuseMode = ReadReuseModeFromCombo(PackReuseModeCombo);
         CompressionLevel level = ReadCompressionLevel(PackLevelCombo);
         bool includeInfantry = PackIncludeInfantryCheck.IsChecked == true;
         bool exportRecipe = PackExportRecipeCheck.IsChecked == true;
+        bool includePersonalSaves = PackIncludePersonalSavesCheck.IsChecked == true;
+        bool ignoreCache = PackIgnoreCacheCheck.IsChecked == true;
+        int maxParallel = ReadParallelism(PackParallelCombo);
         string existingRecipePath = PackExistingRecipeBox.Text.Trim();
         string customVer = PackCustomVersionBox.Text.Trim();
         string customDesc = PackCustomDescBox.Text.Trim();
+        var diffSelection = BuildPackDiffSelection();
 
         long maxVolumeBytes;
         try
@@ -701,39 +1227,49 @@ public partial class MainWindow : Window
 
         try
         {
-            var wopSources = new List<(RecipeDocument Recipe, string GoldenDir)>();
-            for (int i = 0; i < wopDirs.Count; i++)
+            List<(RecipeDocument Recipe, string GoldenDir)> wopSources;
+            if (_packCachedSources != null
+                && _packCachedSources.Count == wopDirs.Count
+                && _packCachedSources.Select(x => x.GoldenDir).SequenceEqual(wopDirs, StringComparer.OrdinalIgnoreCase))
             {
-                RecipeDocument recipe;
-                if (wopDirs.Count == 1 && !string.IsNullOrEmpty(existingRecipePath) && File.Exists(existingRecipePath))
+                wopSources = _packCachedSources.Select(x =>
                 {
-                    PackLog($"正在加载已有配方: {existingRecipePath}");
-                    recipe = await Task.Run(() => RecipeSerializer.LoadAny(existingRecipePath), _cts.Token);
-                }
-                else
+                    var rec = (!string.IsNullOrWhiteSpace(customVer) || !string.IsNullOrWhiteSpace(customDesc))
+                        ? WopDeltaEngine.ApplyCustomVersionMetadata(x.Recipe, customVer, customDesc)
+                        : x.Recipe;
+                    return (rec, x.GoldenDir);
+                }).ToList();
+                PackLog($"复用刚才差异扫描缓存的 WOP 配方（共 {wopSources.Count} 份）。");
+            }
+            else
+            {
+                wopSources = new List<(RecipeDocument Recipe, string GoldenDir)>();
+                for (int i = 0; i < wopDirs.Count; i++)
                 {
-                    PackLog($"正在扫描 WOP 目录并计算全量 SHA-256: {wopDirs[i]}");
-                    recipe = await RecipeSerializer.IngestOfflineDirectoryAsync(wopDirs[i], progress: progress, ct: _cts.Token);
-                }
+                    RecipeDocument recipe;
+                    if (wopDirs.Count == 1 && !string.IsNullOrEmpty(existingRecipePath) && File.Exists(existingRecipePath))
+                    {
+                        PackLog($"正在加载已有配方: {existingRecipePath}");
+                        recipe = await Task.Run(() => RecipeSerializer.LoadAny(existingRecipePath), _cts.Token);
+                    }
+                    else
+                    {
+                        PackLog($"正在扫描 WOP 目录并计算全量 SHA-256: {wopDirs[i]}");
+                        recipe = await RecipeSerializer.IngestOfflineDirectoryAsync(
+                            wopDirs[i],
+                            includePersonalSaves: includePersonalSaves,
+                            maxParallelism: maxParallel,
+                            progress: progress,
+                            ct: _cts.Token);
+                    }
 
-                if (!string.IsNullOrWhiteSpace(customVer) || !string.IsNullOrWhiteSpace(customDesc))
-                {
-                    recipe = WopDeltaEngine.ApplyCustomVersionMetadata(recipe, customVer, customDesc);
+                    if (!string.IsNullOrWhiteSpace(customVer) || !string.IsNullOrWhiteSpace(customDesc))
+                    {
+                        recipe = WopDeltaEngine.ApplyCustomVersionMetadata(recipe, customVer, customDesc);
+                    }
+                    PackLog($"目标配方就绪: {recipe.WopVersion} (引擎 {recipe.EngineVersion}, {recipe.Files.Count} 文件, {Hashing.FormatBytes(recipe.TotalBytes)})");
+                    wopSources.Add((recipe, wopDirs[i]));
                 }
-                PackLog($"目标配方就绪: {recipe.WopVersion} (引擎 {recipe.EngineVersion}, {recipe.Files.Count} 文件, {Hashing.FormatBytes(recipe.TotalBytes)})");
-
-                if (exportRecipe)
-                {
-                    string outDir = Path.GetDirectoryName(Path.GetFullPath(outPath))!;
-                    Directory.CreateDirectory(outDir);
-                    string brPath = Path.Combine(outDir, $"{recipe.RecipeId}.wtrecipe.br");
-                    string shaPath = Path.Combine(outDir, $"{recipe.RecipeId}.sha256");
-                    RecipeSerializer.SaveCompressed(recipe, brPath);
-                    RecipeSerializer.ExportSha256SumFile(recipe, shaPath);
-                    PackLog($"已导出配方与校验表: {Path.GetFileName(brPath)}, {Path.GetFileName(shaPath)}");
-                }
-
-                wopSources.Add((recipe, wopDirs[i]));
             }
 
             var onlinePools = new List<DonorPool>();
@@ -742,12 +1278,15 @@ public partial class MainWindow : Window
             {
                 PackLog($"正在扫描参考联机版 #{i + 1}: {onlineDirs[i]}");
                 var pool = new DonorPool();
-                await pool.AddDonorDirectoryAsync(onlineDirs[i], cacheFilePath: Path.Combine(cacheDir, $"online_{i}.json"), progress: progress, ct: _cts.Token);
+                string? cachePath = ignoreCache ? null : Path.Combine(cacheDir, $"online_{i}.json");
+                await pool.AddDonorDirectoryAsync(onlineDirs[i], cacheFilePath: cachePath, maxParallelism: maxParallel, progress: progress, ct: _cts.Token);
                 onlinePools.Add(pool);
             }
 
             string modeLabel = reuseMode == ReuseMode.BetterCompatibilityModelsOnly ? "更好兼容性(仅跳过完全一致建模)" : "更小体积(跳过全部一致文件)";
             string splitNote = maxVolumeBytes > 0 ? $", 分卷上限={Hashing.FormatBytes(maxVolumeBytes)}" : ", 单文件";
+            if (diffSelection != null)
+                PackLog($"已应用高级差异定制: {diffSelection.FormatSummary(DiffScanContext.OnlinePackCreation)}");
             PackLog($"开始打包 .wtpack [{modeLabel}, 压缩={level}{splitNote}, 含步兵={includeInfantry}] -> {outPath}");
 
             var res = await Packager.BuildPackageAsync(
@@ -759,11 +1298,28 @@ public partial class MainWindow : Window
                 compressionLevel: level,
                 description: string.IsNullOrWhiteSpace(customDesc) ? null : customDesc,
                 maxVolumeBytes: maxVolumeBytes,
+                diffSelection: diffSelection,
                 progress: progress,
                 ct: _cts.Token);
 
+            if (exportRecipe)
+            {
+                string outDir = Path.GetDirectoryName(Path.GetFullPath(res.OutputPath))!;
+                Directory.CreateDirectory(outDir);
+                foreach (var builtRecipe in res.BuiltRecipes)
+                {
+                    string brPath = Path.Combine(outDir, $"{builtRecipe.RecipeId}.wtrecipe.br");
+                    string shaPath = Path.Combine(outDir, $"{builtRecipe.RecipeId}.sha256");
+                    RecipeSerializer.SaveCompressed(builtRecipe, brPath);
+                    RecipeSerializer.ExportSha256SumFile(builtRecipe, shaPath);
+                    PackLog($"已导出配方与校验表: {Path.GetFileName(brPath)}, {Path.GetFileName(shaPath)}");
+                }
+            }
+
             string volSummary = res.VolumeCount > 1 ? $"共 {res.VolumeCount} 个分卷" : "单文件";
-            PackLog($"打包完成！耗时 {res.ElapsedSeconds}s | 输出: {res.OutputPath} ({volSummary}, 总计 {Hashing.FormatBytes(res.FinalPackageBytes)}, {res.PackedUniqueObjects} 对象)");
+            string excludedNote = res.ExcludedByUserCount > 0 ? $"\n高级排除：{res.ExcludedByUserCount} 个差异文件 ({Hashing.FormatBytes(res.ExcludedByUserBytes)})" : "";
+            PackLog($"打包完成！耗时 {res.ElapsedSeconds}s | 输出: {res.OutputPath} ({volSummary}, 总计 {Hashing.FormatBytes(res.FinalPackageBytes)}, {res.PackedUniqueObjects} 对象)" +
+                (res.ExcludedByUserCount > 0 ? $" | 已排除 {res.ExcludedByUserCount} 个差异文件" : ""));
             if (res.VolumeCount > 1)
             {
                 foreach (string v in res.OutputVolumePaths)
@@ -772,7 +1328,7 @@ public partial class MainWindow : Window
             LoadPackIntoSynthTab(res.OutputPath);
 
             MessageBox.Show(
-                $"在线合成补丁包制作完成！（耗时 {res.ElapsedSeconds} 秒）\n\n目标版本：{wopSources[0].Recipe.WopVersion}\n策略：{modeLabel}\n输出形式：{volSummary}\n最终体积：{Hashing.FormatBytes(res.FinalPackageBytes)}\n去重对象：{res.PackedUniqueObjects} 个\n入口路径：{res.OutputPath}\n已自动载入“一键合成/复写”标签页。",
+                $"在线合成补丁包制作完成！（耗时 {res.ElapsedSeconds} 秒）\n\n目标版本：{wopSources[0].Recipe.WopVersion}\n策略：{modeLabel}\n输出形式：{volSummary}\n最终体积：{Hashing.FormatBytes(res.FinalPackageBytes)}\n去重对象：{res.PackedUniqueObjects} 个{excludedNote}\n入口路径：{res.OutputPath}\n已自动载入“一键合成/复写”标签页。",
                 "打包成功", MessageBoxButton.OK, MessageBoxImage.Information);
         }
         catch (OperationCanceledException)
@@ -834,6 +1390,132 @@ public partial class MainWindow : Window
         if (dlg.ShowDialog() == true) DeltaOutBox.Text = dlg.FileName;
     }
 
+    private void OnDeltaSourceOrTargetChanged(object sender, TextChangedEventArgs e)
+    {
+        _deltaCachedSrcRecipe = null;
+        _deltaCachedDstRecipe = null;
+        _deltaCachedSrcKey = null;
+        _deltaCachedDstKey = null;
+    }
+
+    private void OnDeltaBrowseFromRecipe(object sender, RoutedEventArgs e)
+    {
+        var dlg = new OpenFileDialog
+        {
+            Title = "选择源 WOP 已有配方（跳过源目录全量扫描）",
+            Filter = "WtSynth 配方 (*.wtrecipe.json;*.wtrecipe.br)|*.wtrecipe.json;*.wtrecipe.br|所有文件 (*.*)|*.*"
+        };
+        if (dlg.ShowDialog() == true) DeltaFromRecipeBox.Text = dlg.FileName;
+    }
+
+    private void OnDeltaBrowseToRecipe(object sender, RoutedEventArgs e)
+    {
+        var dlg = new OpenFileDialog
+        {
+            Title = "选择目标 WOP 已有配方（跳过目标目录全量扫描）",
+            Filter = "WtSynth 配方 (*.wtrecipe.json;*.wtrecipe.br)|*.wtrecipe.json;*.wtrecipe.br|所有文件 (*.*)|*.*"
+        };
+        if (dlg.ShowDialog() == true) DeltaToRecipeBox.Text = dlg.FileName;
+    }
+
+    private async void OnDeltaScanDiffsClick(object sender, RoutedEventArgs e) => await TryOpenDeltaDiffDialogAsync();
+
+    private async Task<bool> TryOpenDeltaDiffDialogAsync()
+    {
+        string fromPath = DeltaFromBox.Text.Trim();
+        string toPath = DeltaToBox.Text.Trim();
+        if (string.IsNullOrWhiteSpace(fromPath) || string.IsNullOrWhiteSpace(toPath))
+        {
+            MessageBox.Show("请先指定源 WOP 与目标 WOP（目录或 .wtpack 文件均可）。", "提示", MessageBoxButton.OK, MessageBoxImage.Warning);
+            return false;
+        }
+
+        bool includeInf = DeltaIncludeInfantryCheck.IsChecked == true;
+        bool includePersonalSaves = DeltaIncludePersonalSavesCheck.IsChecked == true;
+        bool keepDeleted = DeltaKeepDeletedCheck.IsChecked == true;
+        string srcRec = DeltaFromRecipeBox.Text.Trim();
+        string dstRec = DeltaToRecipeBox.Text.Trim();
+        int maxParallel = ReadParallelism(DeltaParallelCombo);
+
+        SetBusy(true);
+        _cts = new CancellationTokenSource();
+        var sw = Stopwatch.StartNew();
+        var progress = CreateUiProgress(sw);
+
+        try
+        {
+            PackLog($"正在扫描双版本 WOP 差异文件: {fromPath} → {toPath}");
+            var scan = await DiffFileManager.ScanDeltaPackDiffsAsync(
+                fromPath,
+                toPath,
+                includeOptionalInfantry: includeInf,
+                includePersonalSaves: includePersonalSaves,
+                sourceRecipeOverridePath: string.IsNullOrWhiteSpace(srcRec) ? null : srcRec,
+                targetRecipeOverridePath: string.IsNullOrWhiteSpace(dstRec) ? null : dstRec,
+                previousSelection: _deltaDiffSelection,
+                excludePatternText: DeltaExcludePatternBox.Text,
+                keepAllDeleted: keepDeleted,
+                maxParallelism: maxParallel,
+                progress: progress,
+                ct: _cts.Token);
+
+            _deltaCachedSrcRecipe = scan.CachedDeltaSourceRecipe;
+            _deltaCachedDstRecipe = scan.CachedDeltaTargetRecipe;
+            _deltaCachedSrcKey = $"{fromPath}|{srcRec}|{includePersonalSaves}";
+            _deltaCachedDstKey = $"{toPath}|{dstRec}|{includePersonalSaves}";
+
+            sw.Stop();
+            SetBusy(false);
+
+            var dlg = new DiffSelectionWindow(scan, DeltaExcludePatternBox.Text) { Owner = this };
+            if (dlg.ShowDialog() == true)
+            {
+                if (dlg.ShouldSyncWildcardBack)
+                    DeltaExcludePatternBox.Text = dlg.ResultWildcardPattern;
+
+                _deltaDiffSelection = DiffFileManager.BuildSelectionFromEntries(
+                    DiffScanContext.DeltaPackCreation,
+                    dlg.ResultEntries,
+                    excludeOrKeepPatternText: DeltaExcludePatternBox.Text,
+                    keepAllDeleted: keepDeleted);
+                DeltaEnableDiffReviewCheck.IsChecked = true;
+                string summary = _deltaDiffSelection.FormatSummary(DiffScanContext.DeltaPackCreation);
+                DeltaDiffSummaryText.Text = summary;
+                PackLog($"[升级/降级差分包 · 差异文件定制] {summary}");
+                return true;
+            }
+            return false;
+        }
+        catch (OperationCanceledException)
+        {
+            PackLog("双版本差异扫描已取消。");
+            return false;
+        }
+        catch (Exception ex)
+        {
+            PackLog($"[错误] 双版本差异扫描失败: {ex.Message}");
+            MessageBox.Show($"扫描差异文件失败：{ex.Message}", "错误", MessageBoxButton.OK, MessageBoxImage.Error);
+            return false;
+        }
+        finally
+        {
+            sw.Stop();
+            SetBusy(false);
+        }
+    }
+
+    private void OnDeltaResetDiffsClick(object sender, RoutedEventArgs e)
+    {
+        _deltaDiffSelection = null;
+        _deltaCachedSrcRecipe = null;
+        _deltaCachedDstRecipe = null;
+        DeltaEnableDiffReviewCheck.IsChecked = false;
+        DeltaKeepDeletedCheck.IsChecked = false;
+        DeltaExcludePatternBox.Text = "";
+        DeltaDiffSummaryText.Text = "未定制（默认打包全部新增/修改差异，并清理旧版废弃文件）";
+        PackLog("已重置升级/降级包的差异文件保留定制。");
+    }
+
     private async void OnBuildDeltaPackClick(object sender, RoutedEventArgs e)
     {
         string fromPath = DeltaFromBox.Text.Trim();
@@ -850,11 +1532,22 @@ public partial class MainWindow : Window
             return;
         }
 
+        if (DeltaEnableDiffReviewCheck?.IsChecked == true && _deltaDiffSelection == null)
+        {
+            if (!await TryOpenDeltaDiffDialogAsync())
+                return;
+        }
+
         string customVer = DeltaCustomVersionBox.Text.Trim();
         string desc = DeltaDescBox.Text.Trim();
         bool includeInf = DeltaIncludeInfantryCheck.IsChecked == true;
         bool exportRecipe = DeltaExportRecipeCheck.IsChecked == true;
+        bool includePersonalSaves = DeltaIncludePersonalSavesCheck.IsChecked == true;
+        string srcRec = DeltaFromRecipeBox.Text.Trim();
+        string dstRec = DeltaToRecipeBox.Text.Trim();
+        int maxParallel = ReadParallelism(DeltaParallelCombo);
         CompressionLevel level = ReadCompressionLevel(DeltaLevelCombo);
+        var diffSelection = BuildDeltaDiffSelection();
 
         long maxVolumeBytes;
         try
@@ -866,6 +1559,11 @@ public partial class MainWindow : Window
             MessageBox.Show(ex.Message, "分卷参数无效", MessageBoxButton.OK, MessageBoxImage.Warning);
             return;
         }
+
+        string srcKey = $"{fromPath}|{srcRec}|{includePersonalSaves}";
+        string dstKey = $"{toPath}|{dstRec}|{includePersonalSaves}";
+        RecipeDocument? preSrc = _deltaCachedSrcKey == srcKey ? _deltaCachedSrcRecipe : null;
+        RecipeDocument? preDst = _deltaCachedDstKey == dstKey ? _deltaCachedDstRecipe : null;
 
         SetBusy(true);
         _cts = new CancellationTokenSource();
@@ -879,6 +1577,8 @@ public partial class MainWindow : Window
             PackLog($"  目标 WOP: {toPath}");
             if (maxVolumeBytes > 0)
                 PackLog($"  分卷上限: {Hashing.FormatBytes(maxVolumeBytes)}");
+            if (diffSelection != null)
+                PackLog($"  差异定制: {diffSelection.FormatSummary(DiffScanContext.DeltaPackCreation)}");
 
             var res = await WopDeltaEngine.BuildDeltaPackageAsync(
                 fromPath,
@@ -886,9 +1586,16 @@ public partial class MainWindow : Window
                 outPath,
                 customTargetVersionText: string.IsNullOrWhiteSpace(customVer) ? null : customVer,
                 customDescription: string.IsNullOrWhiteSpace(desc) ? null : desc,
+                sourceRecipeOverridePath: string.IsNullOrWhiteSpace(srcRec) ? null : srcRec,
+                targetRecipeOverridePath: string.IsNullOrWhiteSpace(dstRec) ? null : dstRec,
                 includeOptionalInfantry: includeInf,
                 compressionLevel: level,
                 maxVolumeBytes: maxVolumeBytes,
+                includePersonalSaves: includePersonalSaves,
+                diffSelection: diffSelection,
+                preloadedSourceRecipe: preSrc,
+                preloadedTargetRecipe: preDst,
+                maxParallelism: maxParallel,
                 progress: progress,
                 ct: _cts.Token);
 
@@ -908,10 +1615,15 @@ public partial class MainWindow : Window
             }
 
             string volSummary = res.VolumeCount > 1 ? $"共 {res.VolumeCount} 个分卷" : "单文件";
+            string customDiffNote = (res.ExcludedByUserCount > 0 || res.KeptDeletedCount > 0)
+                ? $"\n高级差异定制：排除新增/修改 {res.ExcludedByUserCount} 个 | 保留废弃旧文件 {res.KeptDeletedCount} 个"
+                : "";
             PackLog($"升级/降级包制作完成！({res.ElapsedSeconds}s)");
             PackLog($"  版本变迁: {res.SourceWopVersion} -> {res.TargetWopVersion}");
             PackLog($"  未变复用: {res.UnchangedCount} 文件 ({Hashing.FormatBytes(res.UnchangedBytes)})");
             PackLog($"  新增/修改: +{res.AddedCount} / ~{res.ModifiedCount} 文件 | 需清理旧文件: -{res.DeletedCount}");
+            if (res.ExcludedByUserCount > 0 || res.KeptDeletedCount > 0)
+                PackLog($"  差异定制: 排除新增/修改 {res.ExcludedByUserCount} 个 | 保留旧文件(不删除) {res.KeptDeletedCount} 个");
             PackLog($"  最终包体: {Hashing.FormatBytes(res.FinalPackageBytes)} ({volSummary}, {res.PackedUniqueObjects} 个去重对象)");
             if (res.VolumeCount > 1)
             {
@@ -926,7 +1638,7 @@ public partial class MainWindow : Window
             LoadDeltaPackIntoMigrateTab(res.OutputPath);
 
             MessageBox.Show(
-                $"升级 / 降级差分包生成完成！（耗时 {res.ElapsedSeconds} 秒）\n\n版本变更：{res.SourceWopVersion} → {res.TargetWopVersion}\n新增：{res.AddedCount} 文件 | 修改：{res.ModifiedCount} 文件 | 清理旧文件：{res.DeletedCount} 个\n输出形式：{volSummary}\n最终体积：{Hashing.FormatBytes(res.FinalPackageBytes)}\n输出路径：{res.OutputPath}",
+                $"升级 / 降级差分包生成完成！（耗时 {res.ElapsedSeconds} 秒）\n\n版本变更：{res.SourceWopVersion} → {res.TargetWopVersion}\n新增：{res.AddedCount} 文件 | 修改：{res.ModifiedCount} 文件 | 清理旧文件：{res.DeletedCount} 个{customDiffNote}\n输出形式：{volSummary}\n最终体积：{Hashing.FormatBytes(res.FinalPackageBytes)}\n输出路径：{res.OutputPath}",
                 "差分包制作成功", MessageBoxButton.OK, MessageBoxImage.Information);
         }
         catch (OperationCanceledException)
@@ -995,6 +1707,164 @@ public partial class MainWindow : Window
         if (dlg.ShowDialog() == true) MigrateNewTargetBox.Text = dlg.FolderName;
     }
 
+    private void OnMigrateSaveInheritChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (MigrateCustomSaveLabel == null || MigrateCustomSaveSourceBox == null || MigrateCustomSaveBtn == null) return;
+        string tag = (MigrateSaveInheritCombo.SelectedItem as ComboBoxItem)?.Tag as string ?? "InheritSource";
+        var vis = tag == "InheritCustom" ? Visibility.Visible : Visibility.Collapsed;
+        MigrateCustomSaveLabel.Visibility = vis;
+        MigrateCustomSaveSourceBox.Visibility = vis;
+        MigrateCustomSaveBtn.Visibility = vis;
+        UpdateMigrateSaveAccountsHint();
+    }
+
+    private void OnMigrateWopOrSaveChanged(object sender, TextChangedEventArgs e)
+    {
+        _migrateSelectedSaveAccounts = null;
+        UpdateMigrateSaveAccountsHint();
+    }
+
+    private void UpdateMigrateSaveAccountsHint()
+    {
+        if (MigrateSaveAccountsHint == null) return;
+        string tag = (MigrateSaveInheritCombo?.SelectedItem as ComboBoxItem)?.Tag as string ?? "InheritSource";
+        bool canSelectAccounts = tag is "InheritSource" or "InheritSourceWithBackup" or "InheritCustom";
+        if (MigrateSelectAccountsBtn != null)
+            MigrateSelectAccountsBtn.IsEnabled = canSelectAccounts;
+        if (!canSelectAccounts)
+        {
+            MigrateSaveAccountsHint.Text = "";
+            return;
+        }
+        string? src = tag == "InheritCustom"
+            ? MigrateCustomSaveSourceBox?.Text?.Trim()
+            : MigrateCurrentWopBox?.Text?.Trim();
+        RefreshSaveAccountsHint(src, MigrateSaveAccountsHint);
+    }
+
+    private void OnMigrateBrowseCustomSave(object sender, RoutedEventArgs e)
+    {
+        var dlg = new OpenFolderDialog { Title = "选择旧版 WOP 根目录或 Save 存档目录" };
+        if (dlg.ShowDialog() == true) MigrateCustomSaveSourceBox.Text = dlg.FolderName;
+    }
+
+    private void OnMigrateSelectSaveAccountsClick(object sender, RoutedEventArgs e)
+    {
+        string tag = (MigrateSaveInheritCombo.SelectedItem as ComboBoxItem)?.Tag as string ?? "InheritSource";
+        string? src = tag == "InheritCustom"
+            ? MigrateCustomSaveSourceBox.Text.Trim()
+            : MigrateCurrentWopBox.Text.Trim();
+        if (string.IsNullOrWhiteSpace(src) || !Directory.Exists(src))
+        {
+            MessageBox.Show("请先选择有效的当前 WOP 目录或外部存档源目录。", "提示", MessageBoxButton.OK, MessageBoxImage.Information);
+            return;
+        }
+        var accounts = SaveInheritanceManager.ListSaveAccounts(src);
+        if (accounts.Count == 0)
+        {
+            MessageBox.Show($"在目录中未检测到任何 Save 账号文件夹：\n{src}", "提示", MessageBoxButton.OK, MessageBoxImage.Information);
+            return;
+        }
+        var dlg = new SaveAccountSelectionWindow(src, accounts, _migrateSelectedSaveAccounts) { Owner = this };
+        if (dlg.ShowDialog() == true)
+        {
+            _migrateSelectedSaveAccounts = dlg.SelectedAccounts;
+            MigrateSaveAccountsHint.Text = _migrateSelectedSaveAccounts == null
+                ? $"已选全部 {accounts.Count} 个账号"
+                : $"已选 {_migrateSelectedSaveAccounts.Count}/{accounts.Count} 个账号";
+            PackLog($"[WOP 版本更迭 · 存档账号复选] {MigrateSaveAccountsHint.Text}");
+        }
+    }
+
+    private async void OnMigrateScanDiffsClick(object sender, RoutedEventArgs e) => await TryOpenMigrateDiffDialogAsync();
+
+    private async Task<bool> TryOpenMigrateDiffDialogAsync()
+    {
+        string currentWop = MigrateCurrentWopBox.Text.Trim();
+        string patchPath = MigratePatchBox.Text.Trim();
+        if (string.IsNullOrWhiteSpace(currentWop) || !Directory.Exists(currentWop))
+        {
+            MessageBox.Show("请先选择有效的当前本地 WOP 目录。", "提示", MessageBoxButton.OK, MessageBoxImage.Warning);
+            return false;
+        }
+        if (string.IsNullOrWhiteSpace(patchPath) || !WtPackVolumeResolver.Exists(patchPath))
+        {
+            MessageBox.Show("请先选择有效的升级/降级 .wtpack 补丁包或分卷。", "提示", MessageBoxButton.OK, MessageBoxImage.Warning);
+            return false;
+        }
+
+        SetBusy(true);
+        _cts = new CancellationTokenSource();
+        var sw = Stopwatch.StartNew();
+        var progress = CreateUiProgress(sw);
+
+        try
+        {
+            PackLog($"正在扫描本地 WOP 差异文件: {currentWop} vs {Path.GetFileName(patchPath)}");
+            var scan = await DiffFileManager.ScanUpgradeMigrationDiffsAsync(
+                currentWop,
+                patchPath,
+                includeOptionalInfantry: MigrateIncludeInfantryCheck.IsChecked == true,
+                previousSelection: _migrateDiffSelection,
+                keepPatternText: MigrateKeepPatternBox.Text,
+                keepAllDeleted: MigrateKeepDeletedCheck.IsChecked == true,
+                cleanAllLocalExtra: MigrateCleanExtraCheck.IsChecked == true,
+                maxParallelism: ReadParallelism(MigrateParallelCombo),
+                progress: progress,
+                ct: _cts.Token);
+
+            sw.Stop();
+            SetBusy(false);
+
+            var dlg = new DiffSelectionWindow(scan, MigrateKeepPatternBox.Text) { Owner = this };
+            if (dlg.ShowDialog() == true)
+            {
+                if (dlg.ShouldSyncWildcardBack)
+                    MigrateKeepPatternBox.Text = dlg.ResultWildcardPattern;
+
+                _migrateDiffSelection = DiffFileManager.BuildSelectionFromEntries(
+                    DiffScanContext.WopUpgradeMigration,
+                    dlg.ResultEntries,
+                    excludeOrKeepPatternText: MigrateKeepPatternBox.Text,
+                    keepAllDeleted: MigrateKeepDeletedCheck.IsChecked == true,
+                    cleanAllLocalExtra: MigrateCleanExtraCheck.IsChecked == true);
+                MigrateEnableDiffReviewCheck.IsChecked = true;
+                string summary = _migrateDiffSelection.FormatSummary(DiffScanContext.WopUpgradeMigration);
+                MigrateDiffSummaryText.Text = summary;
+                PackLog($"[WOP 版本更迭 · 差异文件定制] {summary}");
+                return true;
+            }
+            return false;
+        }
+        catch (OperationCanceledException)
+        {
+            PackLog("差异文件扫描已取消。");
+            return false;
+        }
+        catch (Exception ex)
+        {
+            PackLog($"[错误] 差异文件扫描失败: {ex.Message}");
+            MessageBox.Show($"扫描差异文件失败：{ex.Message}", "错误", MessageBoxButton.OK, MessageBoxImage.Error);
+            return false;
+        }
+        finally
+        {
+            sw.Stop();
+            SetBusy(false);
+        }
+    }
+
+    private void OnMigrateResetDiffsClick(object sender, RoutedEventArgs e)
+    {
+        _migrateDiffSelection = null;
+        MigrateEnableDiffReviewCheck.IsChecked = false;
+        MigrateKeepDeletedCheck.IsChecked = false;
+        MigrateCleanExtraCheck.IsChecked = false;
+        MigrateKeepPatternBox.Text = "";
+        MigrateDiffSummaryText.Text = "未定制（按升级包默认更新，清理废弃旧文件，保留本地多余文件）";
+        PackLog("已重置 WOP 版本更迭页的差异文件保留定制。");
+    }
+
     private async void OnMigratePlanClick(object sender, RoutedEventArgs e) => await RunMigrationAsync(execute: false);
     private async void OnMigrateApplyClick(object sender, RoutedEventArgs e) => await RunMigrationAsync(execute: true);
 
@@ -1013,6 +1883,12 @@ public partial class MainWindow : Window
             return;
         }
 
+        if (execute && MigrateEnableDiffReviewCheck?.IsChecked == true && _migrateDiffSelection == null)
+        {
+            if (!await TryOpenMigrateDiffDialogAsync())
+                return;
+        }
+
         bool inPlace = MigrateInPlaceRadio.IsChecked == true;
         string targetDir = inPlace ? currentWop : MigrateNewTargetBox.Text.Trim();
         if (!inPlace && string.IsNullOrWhiteSpace(targetDir))
@@ -1021,8 +1897,21 @@ public partial class MainWindow : Window
             return;
         }
 
+        var saveOptions = BuildMigrateSaveOptions();
+        if (saveOptions.Mode == SaveInheritanceMode.InheritFromCustomDir
+            && (string.IsNullOrWhiteSpace(saveOptions.CustomSourcePath) || !Directory.Exists(saveOptions.CustomSourcePath)))
+        {
+            MessageBox.Show("已选择“从指定旧版 WOP / Save 目录继承存档”，请先选择有效的外部存档源目录。", "提示", MessageBoxButton.OK, MessageBoxImage.Warning);
+            return;
+        }
+
         bool useOnlineFallback = MigrateUseOnlineFallbackCheck.IsChecked == true;
         bool includeInf = MigrateIncludeInfantryCheck.IsChecked == true;
+        bool forceCopy = MigrateForceCopyCheck?.IsChecked == true;
+        bool overwriteCfg = MigrateOverwriteConfigCheck?.IsChecked == true;
+        bool verifySha = MigrateVerifyShaCheck?.IsChecked != false;
+        int maxParallel = ReadParallelism(MigrateParallelCombo);
+        var diffSelection = BuildMigrateDiffSelection();
         var extraDonors = useOnlineFallback ? _donors.ToList() : new List<string>();
 
         SetBusy(true);
@@ -1035,27 +1924,37 @@ public partial class MainWindow : Window
             using var deltaPack = WtPackReader.Open(patchPath);
             var pool = new DonorPool();
             PackLog($"正在扫描当前 WOP 目录: {currentWop}");
-            await pool.AddDonorDirectoryAsync(currentWop, label: "current_wop", progress: progress, ct: _cts.Token);
+            await pool.AddDonorDirectoryAsync(currentWop, label: "current_wop", maxParallelism: maxParallel, progress: progress, ct: _cts.Token);
 
             string cacheFile = Path.Combine(Path.GetTempPath(), "wtsynth_donor_cache.json");
             foreach (string d in extraDonors)
             {
                 if (Path.GetFullPath(d).Equals(Path.GetFullPath(currentWop), StringComparison.OrdinalIgnoreCase)) continue;
                 PackLog($"正在加载兜底素材目录: {d}");
-                await pool.AddDonorDirectoryAsync(d, cacheFilePath: cacheFile, progress: progress, ct: _cts.Token);
+                await pool.AddDonorDirectoryAsync(d, cacheFilePath: cacheFile, maxParallelism: maxParallel, progress: progress, ct: _cts.Token);
             }
 
             var plan = await Task.Run(() => WopDeltaEngine.BuildMigrationPlan(
-                deltaPack, pool, currentWop, targetDir,
-                includeOptionalInfantry: includeInf), _cts.Token);
+                deltaPack,
+                pool,
+                currentWop,
+                targetDir,
+                includeOptionalInfantry: includeInf,
+                forceCopy: forceCopy,
+                overwriteUserInit: overwriteCfg,
+                diffSelection: diffSelection,
+                saveOptions: saveOptions), _cts.Token);
 
             string modeStr = plan.IsInPlace ? "原地更迭" : $"输出至新目录 {plan.TargetDirectory}";
+            string advNote = (plan.KeptLocalOverrideCount > 0 || plan.SkippedAddedCount > 0 || plan.ExtraFilesToCarryOver.Count > 0 || plan.ExtraDeleteCount > 0)
+                ? $" | 差异定制(留本地:{plan.KeptLocalOverrideCount}, 跳新增:{plan.SkippedAddedCount}, 携带额外:{plan.ExtraFilesToCarryOver.Count}, 清多余:{plan.ExtraDeleteCount})"
+                : "";
             string summary =
                 $"[{modeStr}] 目标版本: {plan.TargetWopVersion} | 保留未变: {plan.KeepInPlaceCount} | " +
                 $"硬链接复用: {plan.ReuseHardlinkCount} ({Hashing.FormatBytes(plan.ReuseHardlinkBytes)}) | " +
                 $"从补丁包写入: {plan.ExtractCount} ({Hashing.FormatBytes(plan.ExtractBytes)}) | " +
                 $"清理旧文件: {plan.FilesToDelete.Count} | 跳过可选步兵: {plan.SkipOptionalCount} | " +
-                $"缺失: {plan.MissingCount} ({Hashing.FormatBytes(plan.MissingBytes)})";
+                $"缺失: {plan.MissingCount} ({Hashing.FormatBytes(plan.MissingBytes)}){advNote}";
 
             MigratePatchInfoText.Text = summary;
             PackLog(summary);
@@ -1077,15 +1976,29 @@ public partial class MainWindow : Window
 
             if (plan.IsInPlace)
             {
+                string backupLine = saveOptions.BackupBeforeInPlaceUpgrade ? "\n（将在更迭前自动备份 Save 目录）" : "";
                 var confirm = MessageBox.Show(
-                    $"即将在原目录执行版本更迭：\n{plan.TargetDirectory}\n\n目标版本：{plan.TargetWopVersion}\n将写入 {plan.ExtractCount} 个更新文件，清理 {plan.FilesToDelete.Count} 个旧版本废弃文件。\n（Save 存档与 Mod 目录受严格保护不会被删除）\n\n是否继续？",
+                    $"即将在原目录执行版本更迭：\n{plan.TargetDirectory}\n\n目标版本：{plan.TargetWopVersion}\n将写入 {plan.ExtractCount} 个更新文件，清理 {plan.FilesToDelete.Count} 个旧版本/选中废弃文件。\n（Save 存档与 Mod 目录受严格保护不会被删除）{backupLine}\n\n是否继续？",
                     "确认执行版本更迭", MessageBoxButton.YesNo, MessageBoxImage.Question);
                 if (confirm != MessageBoxResult.Yes) return;
             }
 
             PackLog($"开始执行版本更迭 -> {plan.TargetDirectory}");
-            var res = await WopDeltaEngine.ApplyMigrationAsync(plan, deltaPack, progress: progress, ct: _cts.Token);
-            PackLog($"版本更迭完成！耗时 {res.ElapsedSeconds}s | 当前版本: {res.TargetWopVersion} | 写入 {res.ExtractedCount} | 硬链接 {res.HardlinkedCount} | 清理旧文件 {res.DeletedCount}");
+            var res = await WopDeltaEngine.ApplyMigrationAsync(
+                plan,
+                deltaPack,
+                maxParallelism: maxParallel,
+                verifyExtractedSha256: verifySha,
+                saveTemplateAssembly: Assembly.GetExecutingAssembly(),
+                progress: progress,
+                ct: _cts.Token);
+
+            PackLog($"版本更迭完成！耗时 {res.ElapsedSeconds}s | 当前版本: {res.TargetWopVersion} | 写入 {res.ExtractedCount} | 硬链接 {res.HardlinkedCount} | 清理旧文件 {res.DeletedCount}" +
+                (res.CarriedOverExtraCount > 0 ? $" | 携带保留文件 {res.CarriedOverExtraCount}" : ""));
+
+            string saveSummary = FormatSaveInheritanceSummary(res.SaveResult);
+            if (!string.IsNullOrEmpty(saveSummary))
+                PackLog(saveSummary.Trim());
 
             // Register target recipe in Verify tab automatically
             var targetRecipe = deltaPack.GetEmbeddedRecipes().FirstOrDefault();
@@ -1099,7 +2012,9 @@ public partial class MainWindow : Window
             }
 
             MessageBox.Show(
-                $"WOP 版本更迭完成！（耗时 {res.ElapsedSeconds} 秒）\n\n目标目录：{res.TargetDirectory}\n当前版本：{res.TargetWopVersion}\n更新写入：{res.ExtractedCount} 个文件\n清理旧文件：{res.DeletedCount} 个\n（已自动同步目标版本 SHA 表到“完整性校验”页）",
+                $"WOP 版本更迭完成！（耗时 {res.ElapsedSeconds} 秒）\n\n目标目录：{res.TargetDirectory}\n当前版本：{res.TargetWopVersion}\n更新写入：{res.ExtractedCount} 个文件\n清理旧文件：{res.DeletedCount} 个" +
+                (res.CarriedOverExtraCount > 0 ? $"\n携带保留的本地/旧文件：{res.CarriedOverExtraCount} 个" : "") +
+                $"{saveSummary}\n（已自动同步目标版本 SHA 表到“完整性校验”页）",
                 "更迭成功", MessageBoxButton.OK, MessageBoxImage.Information);
         }
         catch (OperationCanceledException)
@@ -1434,10 +2349,36 @@ public partial class MainWindow : Window
             MessageBox.Show("请先选择或填写 WOP 游戏根目录（合成输出目录）。", "提示", MessageBoxButton.OK, MessageBoxImage.Information);
             return;
         }
+
+        string tag = (SaveModeCombo.SelectedItem as ComboBoxItem)?.Tag as string ?? "None";
+        if (tag is "Inherit" or "InheritBackup")
+        {
+            string? fallbackWop = _donors.FirstOrDefault(d => Directory.Exists(Path.Combine(d, "Save")));
+            var opts = BuildSynthSaveOptions(fallbackWop);
+            string? effSrc = opts.Mode == SaveInheritanceMode.InheritFromCustomDir ? opts.CustomSourcePath : fallbackWop;
+            if (string.IsNullOrWhiteSpace(effSrc) || !Directory.Exists(effSrc))
+            {
+                MessageBox.Show("请先在“存档继承来源”中选择有效的旧版 WOP 目录或 Save 文件夹。", "提示", MessageBoxButton.OK, MessageBoxImage.Warning);
+                return;
+            }
+            try
+            {
+                var res = SaveInheritanceManager.ApplySaveInheritance(effSrc, targetDir, opts, Assembly.GetExecutingAssembly());
+                string note = FormatSaveInheritanceSummary(res).Trim();
+                Log($"[存档继承] {note}");
+                MessageBox.Show($"存档继承处理完成！\n\n目标目录：{res.TargetWopDir}\n{note}", "存档继承完成", MessageBoxButton.OK, MessageBoxImage.Information);
+            }
+            catch (Exception ex)
+            {
+                MessageBox.Show($"存档继承失败：{ex.Message}", "错误", MessageBoxButton.OK, MessageBoxImage.Error);
+            }
+            return;
+        }
+
         var mode = GetSelectedSaveMode();
         if (mode == SaveTemplateMode.None)
         {
-            MessageBox.Show("请先在左侧下拉框中选择“新建初始空存档”或“新建全解锁存档”。", "提示", MessageBoxButton.OK, MessageBoxImage.Information);
+            MessageBox.Show("请先在左侧下拉框中选择“继承已有 WOP 存档”、“新建初始空存档”或“新建全解锁存档”。", "提示", MessageBoxButton.OK, MessageBoxImage.Information);
             return;
         }
 
@@ -1526,6 +2467,10 @@ public partial class MainWindow : Window
         VolumeConvertBtn.IsEnabled = !busy;
         VerifyBtn.IsEnabled = !busy;
         CreateSaveOnlyBtn.IsEnabled = !busy;
+        if (SynthScanDiffsBtn != null) SynthScanDiffsBtn.IsEnabled = !busy;
+        if (PackScanDiffsBtn != null) PackScanDiffsBtn.IsEnabled = !busy;
+        if (DeltaScanDiffsBtn != null) DeltaScanDiffsBtn.IsEnabled = !busy;
+        if (MigrateScanDiffsBtn != null) MigrateScanDiffsBtn.IsEnabled = !busy;
         CancelBtn.IsEnabled = busy;
         PackCancelBtn.IsEnabled = busy;
         DeltaCancelBtn.IsEnabled = busy;

@@ -6,7 +6,7 @@
     <Nullable>enable</Nullable>
     <LangVersion>latest</LangVersion>
     <AssemblyName>wt-synth</AssemblyName>
-    <Version>1.0.0</Version>
+    <Version>1.0.2</Version>
     <Authors>OhmDazzle</Authors>
     <Company>OhmDazzle</Company>
     <Copyright>Copyright © 2026 OhmDazzle</Copyright>

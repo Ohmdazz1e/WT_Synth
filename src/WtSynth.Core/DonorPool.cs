@@ -19,6 +19,8 @@ public sealed class DonorPool
 
     public IReadOnlyList<DonorSourceInfo> Sources => _sources;
 
+    public bool HasRelPath(string wopRelPath) => _byWopRelPath.ContainsKey(wopRelPath);
+
     /// <summary>Automatically discovers War Thunder installations from Steam libraries and common paths.</summary>
     public static List<string> AutoDiscoverWarThunderDirectories()
     {

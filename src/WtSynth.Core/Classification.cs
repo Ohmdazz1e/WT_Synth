@@ -175,6 +175,9 @@ public static class Classification
         if (parts.Length == 1 && IgnoredWopTopDirs.Contains(parts[0]))
             return true;
 
+        if (parts.Length == 1 && parts[0].StartsWith("Save_backup_", StringComparison.OrdinalIgnoreCase))
+            return true;
+
         if (parts.Length == 2 && parts[0].Equals("client", StringComparison.OrdinalIgnoreCase)
             && IgnoredClientTopDirs.Contains(parts[1]))
             return true;
@@ -200,6 +203,8 @@ public static class Classification
             return !IsAllowedWorkRuntimePath(relPosix);
 
         if (IgnoredWopTopDirs.Contains(parts[0]))
+            return true;
+        if (parts[0].StartsWith("Save_backup_", StringComparison.OrdinalIgnoreCase))
             return true;
         if (parts.Length == 1 && IgnoredWopTopFiles.Contains(parts[0]))
             return true;

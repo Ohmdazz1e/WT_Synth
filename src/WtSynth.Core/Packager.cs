@@ -16,6 +16,9 @@ public sealed class PackBuildResult
     public long SkippedByDonorBytes { get; set; }
     public int SkippedOptionalCount { get; set; }
     public long SkippedOptionalBytes { get; set; }
+    public int ExcludedByUserCount { get; set; }
+    public long ExcludedByUserBytes { get; set; }
+    public List<RecipeDocument> BuiltRecipes { get; set; } = new();
     public double ElapsedSeconds { get; set; }
 }
 
@@ -36,6 +39,7 @@ public static class Packager
         CompressionLevel compressionLevel = CompressionLevel.Fastest,
         string? description = null,
         long maxVolumeBytes = 0,
+        DiffRetentionSelection? diffSelection = null,
         IProgress<ProgressUpdate>? progress = null,
         CancellationToken ct = default)
     {
@@ -44,27 +48,47 @@ public static class Packager
 
         var sw = System.Diagnostics.Stopwatch.StartNew();
         var objectsToPack = new Dictionary<string, (string SourceFilePath, long Size, string SampleRelPath)>(StringComparer.OrdinalIgnoreCase);
+        var effectiveRecipes = new List<RecipeDocument>(wopSources.Count);
 
         int skippedDonorCount = 0;
         long skippedDonorBytes = 0;
         int skippedOptCount = 0;
         long skippedOptBytes = 0;
+        int excludedUserCount = 0;
+        long excludedUserBytes = 0;
 
         foreach (var (recipe, goldenDir) in wopSources)
         {
             string goldenRoot = Path.GetFullPath(goldenDir);
+            var keptRecipeFiles = new List<RecipeFileEntry>(recipe.Files.Count);
+
             foreach (var entry in recipe.Files)
             {
                 ct.ThrowIfCancellationRequested();
 
-                if (!includeOptionalInfantry
-                    && entry.Role == FileRole.OptionalDlc
-                    && string.Equals(entry.OptionalGroup, Classification.OptionalGroupInfantry, StringComparison.OrdinalIgnoreCase))
+                bool isInfantry = entry.Role == FileRole.OptionalDlc
+                    && string.Equals(entry.OptionalGroup, Classification.OptionalGroupInfantry, StringComparison.OrdinalIgnoreCase);
+
+                if (isInfantry)
                 {
-                    skippedOptCount++;
-                    skippedOptBytes += entry.Size;
+                    bool forceInclude = diffSelection?.ForceIncludeOptionalRelPaths.Contains(entry.RelPath) == true;
+                    bool excludedByUser = diffSelection?.IsExcludedByUserOrPattern(entry.RelPath) == true;
+                    if (!forceInclude && (!includeOptionalInfantry || excludedByUser))
+                    {
+                        skippedOptCount++;
+                        skippedOptBytes += entry.Size;
+                        keptRecipeFiles.Add(entry); // Keep optional entry in recipe metadata as before unless explicitly removed
+                        continue;
+                    }
+                }
+                else if (diffSelection != null && diffSelection.IsExcludedByUserOrPattern(entry.RelPath))
+                {
+                    excludedUserCount++;
+                    excludedUserBytes += entry.Size;
                     continue;
                 }
+
+                keptRecipeFiles.Add(entry);
 
                 // Core / Shell / UserInit are ALWAYS bundled.
                 // In BetterCompatibilityModelsOnly mode, non-model files (win64, sound, levels, ui, video, locales, patch) are ALSO always bundled!
@@ -100,6 +124,19 @@ public static class Packager
                     objectsToPack[entry.Sha256] = (srcPath, entry.Size, entry.RelPath);
                 }
             }
+
+            effectiveRecipes.Add(new RecipeDocument
+            {
+                SchemaVersion = recipe.SchemaVersion,
+                RecipeId = recipe.RecipeId,
+                WopVersion = recipe.WopVersion,
+                EngineVersion = recipe.EngineVersion,
+                GeneratedAtUtc = recipe.GeneratedAtUtc,
+                SourceDescription = recipe.SourceDescription,
+                Signature = recipe.Signature,
+                Metadata = new Dictionary<string, string>(recipe.Metadata),
+                Files = keptRecipeFiles
+            });
         }
 
         var ordered = objectsToPack
@@ -118,7 +155,7 @@ public static class Packager
         await Task.Run(() =>
         {
             using var writer = new WtPackWriter(outputPackPath, maxVolumeBytes: maxVolumeBytes);
-            foreach (var (recipe, _) in wopSources)
+            foreach (var recipe in effectiveRecipes)
             {
                 writer.AddRecipe(recipe);
             }
@@ -135,7 +172,7 @@ public static class Packager
                 }
             }
 
-            string desc = description ?? $"WOP Pack ({string.Join(", ", wopSources.Select(w => w.Recipe.WopVersion))}); reuseMode={reuseMode}; optionalInfantry={includeOptionalInfantry}";
+            string desc = description ?? $"WOP Pack ({string.Join(", ", effectiveRecipes.Select(r => r.WopVersion))}); reuseMode={reuseMode}; optionalInfantry={includeOptionalInfantry}";
             writer.FinalizePackage(desc, reuseMode);
             primaryOutput = writer.PrimaryOutputPath;
             outputVolumes = writer.OutputVolumePaths.ToList();
@@ -148,7 +185,7 @@ public static class Packager
             OutputPath = primaryOutput,
             OutputVolumePaths = outputVolumes,
             ReuseMode = reuseMode,
-            RecipeCount = wopSources.Count,
+            RecipeCount = effectiveRecipes.Count,
             PackedUniqueObjects = ordered.Count,
             TotalRawBytes = totalRaw,
             FinalPackageBytes = finalBytes,
@@ -156,6 +193,9 @@ public static class Packager
             SkippedByDonorBytes = skippedDonorBytes,
             SkippedOptionalCount = skippedOptCount,
             SkippedOptionalBytes = skippedOptBytes,
+            ExcludedByUserCount = excludedUserCount,
+            ExcludedByUserBytes = excludedUserBytes,
+            BuiltRecipes = effectiveRecipes,
             ElapsedSeconds = Math.Round(sw.Elapsed.TotalSeconds, 2)
         };
     }

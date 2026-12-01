@@ -1,0 +1,204 @@
+<Window x:Class="WtSynth.Gui.DiffSelectionWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="差异文件搜索与保留选择 — WtSynth"
+        Height="700" Width="1060" MinHeight="520" MinWidth="820"
+        WindowStartupLocation="CenterOwner" Background="#F5F7FA">
+    <Grid Margin="12">
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="*"/>
+            <RowDefinition Height="Auto"/>
+        </Grid.RowDefinitions>
+
+        <!-- Header -->
+        <Border Grid.Row="0" Background="#1E293B" CornerRadius="8" Padding="14,10" Margin="0,0,0,10">
+            <DockPanel>
+                <StackPanel DockPanel.Dock="Left">
+                    <TextBlock x:Name="DialogTitleText" Text="差异文件搜索与保留选择" Foreground="White" FontSize="16" FontWeight="SemiBold"/>
+                    <TextBlock x:Name="DialogSubtitleText" Text="" Foreground="#94A3B8" FontSize="12" Margin="0,3,0,0" TextWrapping="Wrap"/>
+                </StackPanel>
+                <Border DockPanel.Dock="Right" Background="#334155" CornerRadius="6" Padding="10,5" VerticalAlignment="Center">
+                    <TextBlock x:Name="TotalDiffBadge" Text="差异: 0 项" Foreground="#E2E8F0" FontSize="12" FontWeight="SemiBold"/>
+                </Border>
+            </DockPanel>
+        </Border>
+
+        <!-- Search & Filter Bar -->
+        <Border Grid.Row="1" Background="White" BorderBrush="#CBD5E1" BorderThickness="1" CornerRadius="6" Padding="10" Margin="0,0,0,8">
+            <StackPanel>
+                <Grid Margin="0,0,0,8">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="Auto"/>
+                        <ColumnDefinition Width="*"/>
+                        <ColumnDefinition Width="Auto"/>
+                        <ColumnDefinition Width="Auto"/>
+                        <ColumnDefinition Width="Auto"/>
+                    </Grid.ColumnDefinitions>
+
+                    <TextBlock Grid.Column="0" Text="搜索路径/文件名：" VerticalAlignment="Center" Margin="0,0,6,0" FontWeight="SemiBold" Foreground="#334155"/>
+                    <TextBox Grid.Column="1" x:Name="SearchBox" Padding="6,4" Margin="0,0,8,0"
+                             TextChanged="OnFilterChanged"
+                             ToolTip="支持关键词（空格分隔=同时满足，分号 ; 分隔=满足其一）及通配符 * ?，例如：*.blk 或 backend/ bots 或 .vromfs.bin;aces.exe"/>
+
+                    <ComboBox Grid.Column="2" x:Name="CategoryFilterCombo" Width="175" Margin="0,0,6,0" Padding="6,4"
+                              SelectionChanged="OnFilterSelectionChanged" DisplayMemberPath="Label"/>
+                    <ComboBox Grid.Column="3" x:Name="RoleFilterCombo" Width="120" Margin="0,0,6,0" Padding="6,4"
+                              SelectionChanged="OnFilterSelectionChanged">
+                        <ComboBoxItem Tag="All" Content="全部角色" IsSelected="True"/>
+                        <ComboBoxItem Tag="Shell" Content="Shell (外壳)"/>
+                        <ComboBoxItem Tag="ClientCore" Content="ClientCore"/>
+                        <ComboBoxItem Tag="ClientAsset" Content="ClientAsset"/>
+                        <ComboBoxItem Tag="OptionalDlc" Content="OptionalDlc"/>
+                        <ComboBoxItem Tag="UserInit" Content="UserInit"/>
+                    </ComboBox>
+                    <ComboBox Grid.Column="4" x:Name="KeepFilterCombo" Width="135" Padding="6,4"
+                              SelectionChanged="OnFilterSelectionChanged">
+                        <ComboBoxItem Tag="All" Content="全部保留状态" IsSelected="True"/>
+                        <ComboBoxItem Tag="Kept" Content="仅看 [已保留]"/>
+                        <ComboBoxItem Tag="Unkept" Content="仅看 [不保留]"/>
+                    </ComboBox>
+                </Grid>
+
+                <!-- Synced Wildcard Rule Row -->
+                <Grid Margin="0,0,0,8">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="Auto"/>
+                        <ColumnDefinition Width="*"/>
+                        <ColumnDefinition Width="Auto"/>
+                        <ColumnDefinition Width="Auto"/>
+                        <ColumnDefinition Width="Auto"/>
+                    </Grid.ColumnDefinitions>
+                    <TextBlock Grid.Column="0" x:Name="WildcardLabelText" Text="通配符规则：" VerticalAlignment="Center" Margin="0,0,6,0" FontWeight="SemiBold" Foreground="#334155"/>
+                    <TextBox Grid.Column="1" x:Name="WildcardRuleBox" Padding="6,4" Margin="0,0,6,0"
+                             ToolTip="使用分号 ; 分隔多个通配符或关键词（如 *.log;CONTINUE.md;backend/custom_*），可点击右侧按钮一键批量勾选/取消，也可保留到高级选项"/>
+                    <Button Grid.Column="2" Content="按通配符勾选保留" Click="OnWildcardKeepClick" Padding="9,4" Margin="0,0,6,0" Background="#EFF6FF" BorderBrush="#93C5FD" Foreground="#1D4ED8"/>
+                    <Button Grid.Column="3" Content="按通配符取消保留" Click="OnWildcardUnkeepClick" Padding="9,4" Margin="0,0,8,0" Background="#FFF7ED" BorderBrush="#FDBA74" Foreground="#C2410C"/>
+                    <CheckBox Grid.Column="4" x:Name="SyncWildcardBackCheck" Content="确认时同步规则到主界面" IsChecked="True" VerticalAlignment="Center" Foreground="#475569"/>
+                </Grid>
+
+                <DockPanel>
+                    <StackPanel Orientation="Horizontal" DockPanel.Dock="Left" VerticalAlignment="Center">
+                        <Button Content="当前筛选全部保留" Click="OnKeepFilteredClick" Padding="10,4" Margin="0,0,6,0" Background="#DCFCE7" BorderBrush="#86EFAC" Foreground="#166534" FontWeight="SemiBold"/>
+                        <Button Content="当前筛选全部不保留" Click="OnUnkeepFilteredClick" Padding="10,4" Margin="0,0,6,0" Background="#FEE2E2" BorderBrush="#FCA5A5" Foreground="#991B1B" FontWeight="SemiBold"/>
+                        <Button Content="勾选选中行" Click="OnKeepSelectedRowsClick" Padding="8,4" Margin="0,0,6,0"/>
+                        <Button Content="取消选中行" Click="OnUnkeepSelectedRowsClick" Padding="8,4" Margin="0,0,6,0"/>
+                        <Button Content="反选当前筛选" Click="OnInvertFilteredClick" Padding="8,4" Margin="0,0,6,0"/>
+                        <Button Content="恢复默认" Click="OnResetDefaultClick" Padding="8,4" Margin="0,0,6,0"/>
+                        <Button Content="清空搜索" Click="OnClearFilterClick" Padding="8,4"/>
+                    </StackPanel>
+                    <TextBlock x:Name="LegendHintText" DockPanel.Dock="Right" VerticalAlignment="Center" Foreground="#64748B" FontSize="11.5"
+                               Text="提示：支持表头全选框、多选按空格切换、按大小/路径排序"/>
+                </DockPanel>
+            </StackPanel>
+        </Border>
+
+        <!-- Virtualized Diff File Table -->
+        <DataGrid Grid.Row="2" x:Name="DiffGrid"
+                  AutoGenerateColumns="False"
+                  CanUserAddRows="False"
+                  CanUserDeleteRows="False"
+                  IsReadOnly="False"
+                  SelectionMode="Extended"
+                  AlternatingRowBackground="#F8FAFC"
+                  GridLinesVisibility="Horizontal"
+                  HorizontalGridLinesBrush="#E2E8F0"
+                  FontSize="12"
+                  EnableRowVirtualization="True"
+                  VirtualizingPanel.IsVirtualizing="True"
+                  VirtualizingPanel.VirtualizationMode="Recycling"
+                  PreviewKeyDown="OnDiffGridPreviewKeyDown">
+            <DataGrid.Columns>
+                <DataGridTemplateColumn Width="72" SortMemberPath="Keep">
+                    <DataGridTemplateColumn.HeaderTemplate>
+                        <DataTemplate>
+                            <StackPanel Orientation="Horizontal" HorizontalAlignment="Center">
+                                <CheckBox x:Name="HeaderSelectAllCheck" IsThreeState="False" VerticalAlignment="Center" Margin="0,0,4,0"
+                                          Click="OnHeaderSelectAllClick" ToolTip="全选 / 全不选当前筛选结果"/>
+                                <TextBlock Text="保留" VerticalAlignment="Center"/>
+                            </StackPanel>
+                        </DataTemplate>
+                    </DataGridTemplateColumn.HeaderTemplate>
+                    <DataGridTemplateColumn.CellTemplate>
+                        <DataTemplate>
+                            <CheckBox IsChecked="{Binding Keep, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"
+                                      HorizontalAlignment="Center" VerticalAlignment="Center"
+                                      Click="OnRowCheckChanged"/>
+                        </DataTemplate>
+                    </DataGridTemplateColumn.CellTemplate>
+                </DataGridTemplateColumn>
+                <DataGridTextColumn Header="差异类型" Binding="{Binding CategoryLabel}" IsReadOnly="True" Width="118">
+                    <DataGridTextColumn.ElementStyle>
+                        <Style TargetType="TextBlock">
+                            <Setter Property="Foreground" Value="{Binding CategoryBrush}"/>
+                            <Setter Property="FontWeight" Value="SemiBold"/>
+                            <Setter Property="VerticalAlignment" Value="Center"/>
+                            <Setter Property="Margin" Value="4,0"/>
+                        </Style>
+                    </DataGridTextColumn.ElementStyle>
+                </DataGridTextColumn>
+                <DataGridTextColumn Header="执行结果" Binding="{Binding ActionPreview}" IsReadOnly="True" Width="150">
+                    <DataGridTextColumn.ElementStyle>
+                        <Style TargetType="TextBlock">
+                            <Setter Property="Foreground" Value="{Binding ActionBrush}"/>
+                            <Setter Property="FontWeight" Value="SemiBold"/>
+                            <Setter Property="VerticalAlignment" Value="Center"/>
+                            <Setter Property="Margin" Value="4,0"/>
+                        </Style>
+                    </DataGridTextColumn.ElementStyle>
+                </DataGridTextColumn>
+                <DataGridTextColumn Header="角色" Binding="{Binding RoleText}" IsReadOnly="True" Width="88">
+                    <DataGridTextColumn.ElementStyle>
+                        <Style TargetType="TextBlock">
+                            <Setter Property="Foreground" Value="#475569"/>
+                            <Setter Property="VerticalAlignment" Value="Center"/>
+                            <Setter Property="Margin" Value="4,0"/>
+                        </Style>
+                    </DataGridTextColumn.ElementStyle>
+                </DataGridTextColumn>
+                <DataGridTextColumn Header="相对路径" Binding="{Binding RelPath}" IsReadOnly="True" Width="*">
+                    <DataGridTextColumn.ElementStyle>
+                        <Style TargetType="TextBlock">
+                            <Setter Property="FontFamily" Value="Consolas"/>
+                            <Setter Property="VerticalAlignment" Value="Center"/>
+                            <Setter Property="Margin" Value="4,0"/>
+                            <Setter Property="ToolTip" Value="{Binding RelPath}"/>
+                        </Style>
+                    </DataGridTextColumn.ElementStyle>
+                </DataGridTextColumn>
+                <DataGridTextColumn Header="大小" Binding="{Binding SizeText}" SortMemberPath="Size" IsReadOnly="True" Width="90">
+                    <DataGridTextColumn.ElementStyle>
+                        <Style TargetType="TextBlock">
+                            <Setter Property="HorizontalAlignment" Value="Right"/>
+                            <Setter Property="VerticalAlignment" Value="Center"/>
+                            <Setter Property="Margin" Value="4,0,8,0"/>
+                            <Setter Property="FontFamily" Value="Consolas"/>
+                        </Style>
+                    </DataGridTextColumn.ElementStyle>
+                </DataGridTextColumn>
+                <DataGridTextColumn Header="备注" Binding="{Binding Notes}" IsReadOnly="True" Width="195">
+                    <DataGridTextColumn.ElementStyle>
+                        <Style TargetType="TextBlock">
+                            <Setter Property="Foreground" Value="#64748B"/>
+                            <Setter Property="VerticalAlignment" Value="Center"/>
+                            <Setter Property="Margin" Value="4,0"/>
+                            <Setter Property="ToolTip" Value="{Binding Notes}"/>
+                        </Style>
+                    </DataGridTextColumn.ElementStyle>
+                </DataGridTextColumn>
+            </DataGrid.Columns>
+        </DataGrid>
+
+        <!-- Footer -->
+        <Border Grid.Row="3" Background="White" BorderBrush="#CBD5E1" BorderThickness="1" CornerRadius="6" Padding="10,8" Margin="0,8,0,0">
+            <DockPanel>
+                <TextBlock x:Name="StatsFooterText" DockPanel.Dock="Left" VerticalAlignment="Center" FontSize="12" Foreground="#1E293B" FontWeight="SemiBold"/>
+                <StackPanel Orientation="Horizontal" DockPanel.Dock="Right">
+                    <Button Content="确认应用选择" Click="OnConfirmClick" Background="#2563EB" Foreground="White" FontWeight="SemiBold" Padding="16,6" Margin="0,0,8,0"/>
+                    <Button Content="取消" Click="OnCancelClick" Padding="14,6"/>
+                </StackPanel>
+            </DockPanel>
+        </Border>
+    </Grid>
+</Window>

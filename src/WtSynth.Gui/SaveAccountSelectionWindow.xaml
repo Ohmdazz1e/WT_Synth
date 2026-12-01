@@ -1,0 +1,61 @@
+<Window x:Class="WtSynth.Gui.SaveAccountSelectionWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="选择需要继承的存档账号 — WtSynth"
+        Height="440" Width="580" MinHeight="340" MinWidth="460"
+        WindowStartupLocation="CenterOwner" Background="#F5F7FA">
+    <Grid Margin="12">
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="*"/>
+            <RowDefinition Height="Auto"/>
+        </Grid.RowDefinitions>
+
+        <Border Grid.Row="0" Background="#1E293B" CornerRadius="8" Padding="14,10" Margin="0,0,0,10">
+            <StackPanel>
+                <TextBlock Text="选择需要继承的 Save 存档账号" Foreground="White" FontSize="15" FontWeight="SemiBold"/>
+                <TextBlock x:Name="SaveSourceHintText" Text="" Foreground="#94A3B8" FontSize="11.5" Margin="0,3,0,0" TextTrimming="CharacterEllipsis"/>
+            </StackPanel>
+        </Border>
+
+        <StackPanel Grid.Row="1" Orientation="Horizontal" Margin="0,0,0,8">
+            <Button Content="全选" Click="OnSelectAllClick" Padding="10,4" Margin="0,0,6,0"/>
+            <Button Content="全不选" Click="OnUnselectAllClick" Padding="10,4" Margin="0,0,6,0"/>
+            <Button Content="反选" Click="OnInvertClick" Padding="10,4"/>
+        </StackPanel>
+
+        <DataGrid Grid.Row="2" x:Name="AccountsGrid"
+                  AutoGenerateColumns="False"
+                  CanUserAddRows="False"
+                  CanUserDeleteRows="False"
+                  AlternatingRowBackground="#F8FAFC"
+                  GridLinesVisibility="Horizontal"
+                  HorizontalGridLinesBrush="#E2E8F0"
+                  FontSize="12.5">
+            <DataGrid.Columns>
+                <DataGridTemplateColumn Header="继承" Width="56">
+                    <DataGridTemplateColumn.CellTemplate>
+                        <DataTemplate>
+                            <CheckBox IsChecked="{Binding IsSelected, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"
+                                      HorizontalAlignment="Center" VerticalAlignment="Center" Click="OnCheckChanged"/>
+                        </DataTemplate>
+                    </DataGridTemplateColumn.CellTemplate>
+                </DataGridTemplateColumn>
+                <DataGridTextColumn Header="账号名称 (Save 子目录)" Binding="{Binding AccountName}" IsReadOnly="True" Width="*"/>
+                <DataGridTextColumn Header="文件数" Binding="{Binding FileCount}" IsReadOnly="True" Width="75"/>
+                <DataGridTextColumn Header="体积" Binding="{Binding SizeText}" SortMemberPath="TotalBytes" IsReadOnly="True" Width="95"/>
+            </DataGrid.Columns>
+        </DataGrid>
+
+        <Border Grid.Row="3" Background="White" BorderBrush="#CBD5E1" BorderThickness="1" CornerRadius="6" Padding="10,8" Margin="0,8,0,0">
+            <DockPanel>
+                <TextBlock x:Name="SummaryText" DockPanel.Dock="Left" VerticalAlignment="Center" FontSize="12" Foreground="#1E293B" FontWeight="SemiBold"/>
+                <StackPanel Orientation="Horizontal" DockPanel.Dock="Right">
+                    <Button Content="确认选择" Click="OnConfirmClick" Background="#2563EB" Foreground="White" FontWeight="SemiBold" Padding="14,5" Margin="0,0,8,0"/>
+                    <Button Content="取消" Click="OnCancelClick" Padding="12,5"/>
+                </StackPanel>
+            </DockPanel>
+        </Border>
+    </Grid>
+</Window>
