@@ -1,0 +1,377 @@
+using System.Buffers;
+using System.Buffers.Binary;
+using System.Security.Cryptography;
+using ZstdSharp;
+using ZstdSharp.Unsafe;
+
+namespace WtSynth.Core;
+
+internal static class WtPackCompression
+{
+    private const int MiB = 1024 * 1024;
+    private const int TileBytes = MiB;
+    private const int MaxPatchBytes = 16 * MiB;
+    private const int MaxPrefixBytes = 32 * MiB;
+    private const int MaxRanges = 256;
+    private const int PatchWindowLog = 26;
+    private const int TextureWindowLog = 23;
+    private const int RegionBytes = 256 * 1024;
+    private const int OffsetBucketBytes = 4096;
+    private static ReadOnlySpan<byte> Anchor => [0x81, 0x9a];
+
+    internal static bool IsMap(string path) => path.StartsWith("client/levels/", StringComparison.OrdinalIgnoreCase)
+        && path.EndsWith(".bin", StringComparison.OrdinalIgnoreCase);
+
+    internal static bool IsPatch(string path) => path.StartsWith("client/patch/", StringComparison.OrdinalIgnoreCase);
+
+    internal static bool CanEncodePatch(long size) => size is >= 16 and <= MaxPatchBytes;
+
+    internal static string? DonorPath(string root, string relPath, bool wop)
+    {
+        try
+        {
+            string path = InstancePaths.Resolve(InstancePaths.Root(root), wop ? relPath : relPath["client/".Length..]);
+            return File.Exists(path) ? path : null;
+        }
+        catch (IOException) { return null; }
+        catch (UnauthorizedAccessException) { return null; }
+    }
+
+    internal static (PackDeltaBase Base, string Path)? FindCommonBase(string targetPath,
+        IEnumerable<IReadOnlyList<DonorSourceInfo>> pools, CancellationToken ct)
+    {
+        if (!IsPatch(targetPath)) return null;
+        string[] hints = [targetPath, "client/" + targetPath["client/patch/".Length..]];
+        foreach (string hint in hints)
+        {
+            (PackDeltaBase Base, string Path)? common = null;
+            bool allMatch = true;
+            foreach (var pool in pools)
+            {
+                bool matched = false;
+                foreach (var source in pool)
+                {
+                    ct.ThrowIfCancellationRequested();
+                    string? path = DonorPath(source.RootPath, hint, source.IsWopRoot);
+                    if (path == null) continue;
+                    try
+                    {
+                        using var donor = File.OpenRead(path);
+                        if (donor.Length < 16 || (common != null && common.Value.Base.Size != donor.Length)) continue;
+                        string hash = Hash(donor, ct);
+                        if (common != null && common.Value.Base.Sha256 != hash) continue;
+                        common ??= (new PackDeltaBase(hint, hash, donor.Length), path);
+                        matched = true;
+                        break;
+                    }
+                    catch (IOException) { }
+                    catch (UnauthorizedAccessException) { }
+                }
+                if (matched) continue;
+                allMatch = false;
+                break;
+            }
+            if (allMatch && common != null) return common;
+        }
+        return null;
+    }
+
+    internal static string? FindVerifiedBase(PackDeltaBase required, IEnumerable<DonorSourceInfo> sources)
+    {
+        foreach (var source in sources)
+        {
+            string? path = DonorPath(source.RootPath, required.RelPath, source.IsWopRoot);
+            if (path == null) continue;
+            try
+            {
+                using var donor = File.OpenRead(path);
+                if (Matches(donor, required, CancellationToken.None)) return path;
+            }
+            catch (IOException) { }
+            catch (UnauthorizedAccessException) { }
+        }
+        return null;
+    }
+
+    private static string Hash(Stream file, CancellationToken ct)
+    {
+        using var sha = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+        byte[] buffer = ArrayPool<byte>.Shared.Rent(MiB);
+        try
+        {
+            int read;
+            while ((read = file.Read(buffer, 0, MiB)) > 0)
+            {
+                ct.ThrowIfCancellationRequested();
+                sha.AppendData(buffer.AsSpan(0, read));
+            }
+        }
+        finally { ArrayPool<byte>.Shared.Return(buffer); }
+        return Convert.ToHexString(sha.GetHashAndReset()).ToLowerInvariant();
+    }
+
+    private static bool Matches(FileStream file, PackDeltaBase required, CancellationToken ct) =>
+        file.Length == required.Size && Hash(file, ct).Equals(required.Sha256, StringComparison.OrdinalIgnoreCase);
+
+    internal static PackByteRange[] FindTextures(FileStream file, CancellationToken ct)
+    {
+        Span<byte> header = stackalloc byte[12];
+        if (file.Length < header.Length) return [];
+        file.ReadExactly(header);
+        if (!header[..8].SequenceEqual("DBLD3x64"u8)) return [];
+
+        byte[] probe = new byte[64 * 1024];
+        var ranges = new List<PackByteRange>();
+        while (file.Length - file.Position >= 8)
+        {
+            ct.ThrowIfCancellationRequested();
+            long start = file.Position;
+            file.ReadExactly(header[..8]);
+            int size = (int)(BinaryPrimitives.ReadUInt32LittleEndian(header) & 0x3FFFFFFF);
+            if (size < 4 || size > file.Length - start - 4) break;
+            long end = start + 4 + size;
+            if (header[5..8].SequenceEqual("TEX"u8))
+            {
+                var bytes = probe.AsSpan(0, Math.Min(size - 4, probe.Length));
+                file.ReadExactly(bytes);
+                int marker = bytes.IndexOf("DDSxDXT5"u8);
+                if (marker >= 0 && bytes.Length - marker >= 32)
+                {
+                    var dds = bytes[marker..];
+                    int length = BinaryPrimitives.ReadInt32LittleEndian(dds[24..]);
+                    long offset = start + 8 + marker + 32;
+                    if (BinaryPrimitives.ReadUInt32LittleEndian(dds[28..]) == 0 && length > 0
+                        && length % 16 == 0 && length <= end - offset)
+                        ranges.Add(new PackByteRange(offset, length));
+                }
+            }
+            if (ranges.Count > MaxRanges) return [];
+            file.Position = end;
+        }
+        return ranges.ToArray();
+    }
+
+    internal static void EncodeTextures(FileStream file, Stream destination, PackByteRange[] ranges, CancellationToken ct)
+    {
+        using var encoder = new CompressionStream(destination, level: 9, leaveOpen: true);
+        encoder.SetParameter(ZSTD_cParameter.ZSTD_c_windowLog, TextureWindowLog);
+        file.Position = 0;
+        TransferTextures(file, encoder, file.Length, ranges, restore: false, ct);
+    }
+
+    private static void TransferTextures(Stream input, Stream output, long size, PackByteRange[] ranges,
+        bool restore, CancellationToken ct)
+    {
+        byte[] source = new byte[TileBytes];
+        byte[] shuffled = new byte[TileBytes];
+        long position = 0;
+
+        void Copy(long length, bool texture)
+        {
+            while (length > 0)
+            {
+                ct.ThrowIfCancellationRequested();
+                int count = (int)Math.Min(length, TileBytes);
+                input.ReadExactly(source.AsSpan(0, count));
+                if (texture)
+                {
+                    int blocks = count / 16;
+                    for (int lane = 0; lane < 16; lane++)
+                    for (int block = 0; block < blocks; block++)
+                    {
+                        int row = block * 16 + lane;
+                        int column = lane * blocks + block;
+                        if (restore) shuffled[row] = source[column];
+                        else shuffled[column] = source[row];
+                    }
+                }
+                output.Write(texture ? shuffled : source, 0, count);
+                length -= count;
+            }
+        }
+
+        foreach (var range in ranges)
+        {
+            Copy(range.Offset - position, texture: false);
+            Copy(range.Length, texture: true);
+            position = range.Offset + range.Length;
+        }
+        Copy(size - position, texture: false);
+        if (input.ReadByte() != -1) throw new InvalidDataException("Unexpected bytes after the texture object.");
+    }
+
+    internal static (byte[] Payload, PackByteRange[] Ranges)? EncodePatch(FileStream target, PackDeltaBase required,
+        string path, CancellationToken ct)
+    {
+        if (!CanEncodePatch(target.Length)) return null;
+        using var donor = File.OpenRead(path);
+        if (!Matches(donor, required, ct)) return null;
+        byte[] data = new byte[(int)target.Length];
+        target.ReadExactly(data);
+        var ranges = SelectRanges(data, donor, ct);
+        if (ranges.Length == 0) return null;
+        byte[] prefix = ReadPrefix(donor, ranges, ct);
+        using var encoder = new Compressor(9);
+        encoder.SetParameter(ZSTD_cParameter.ZSTD_c_windowLog, PatchWindowLog);
+        encoder.SetParameter(ZSTD_cParameter.ZSTD_c_enableLongDistanceMatching, 1);
+        encoder.RefPrefix(prefix);
+        byte[] payload = encoder.Wrap(data).ToArray();
+        return (payload, ranges);
+    }
+
+    private static PackByteRange[] SelectRanges(byte[] target, FileStream donor, CancellationToken ct)
+    {
+        var anchors = new Dictionary<UInt128, int>();
+        int regions = (target.Length + RegionBytes - 1) / RegionBytes;
+        for (int start = 0; start < regions; start++)
+        {
+            int offset = start * RegionBytes;
+            int length = Math.Min(RegionBytes, target.Length - offset);
+            var region = target.AsSpan(offset, length);
+            for (int i = 0, count = 0; i <= region.Length - 16 && count < 256;)
+            {
+                int marker = region[i..].IndexOf(Anchor);
+                if (marker < 0 || i + marker > region.Length - 16) break;
+                i += marker;
+                anchors.TryAdd(BinaryPrimitives.ReadUInt128LittleEndian(region[i..]), offset + i);
+                i += 16;
+                count++;
+            }
+        }
+        if (anchors.Count == 0) return [];
+
+        var votes = Enumerable.Range(0, regions).Select(_ => new Dictionary<long, int>()).ToArray();
+        byte[] buffer = new byte[4 * MiB + 15];
+        donor.Position = 0;
+        for (long offset = 0; offset < donor.Length;)
+        {
+            ct.ThrowIfCancellationRequested();
+            int count = (int)Math.Min(4 * MiB, donor.Length - offset);
+            int read = (int)Math.Min(buffer.Length, donor.Length - offset);
+            donor.Position = offset;
+            donor.ReadExactly(buffer.AsSpan(0, read));
+            var bytes = buffer.AsSpan(0, read);
+            for (int i = 0; i < count && i <= read - 16;)
+            {
+                int marker = bytes[i..].IndexOf(Anchor);
+                if (marker < 0 || i + marker >= count || i + marker > read - 16) break;
+                i += marker;
+                if (anchors.TryGetValue(BinaryPrimitives.ReadUInt128LittleEndian(bytes[i..]), out int targetOffset))
+                {
+                    int region = targetOffset / RegionBytes;
+                    long guessed = Math.Max(0, offset + i - targetOffset % RegionBytes) / OffsetBucketBytes;
+                    var candidates = votes[region];
+                    if (candidates.TryGetValue(guessed, out int n) && n < int.MaxValue) candidates[guessed] = n + 1;
+                    else if (candidates.Count < MaxRanges) candidates.TryAdd(guessed, 1);
+                }
+                i += Anchor.Length;
+            }
+            offset += count;
+        }
+
+        var selected = new List<PackByteRange>();
+        for (int region = 0; region < regions; region++)
+        {
+            long first = -1;
+            foreach (var vote in votes[region].OrderByDescending(v => v.Value).ThenBy(v => v.Key))
+            {
+                long predicted = vote.Key * OffsetBucketBytes;
+                if (first >= 0 && Math.Abs(predicted - first) < RegionBytes / 2) continue;
+                long start = Math.Max(0, predicted - OffsetBucketBytes);
+                long end = Math.Min(donor.Length, predicted + Math.Min(RegionBytes, target.Length - region * RegionBytes) + 2 * OffsetBucketBytes);
+                if (end <= start) continue;
+                selected.Add(new PackByteRange(start, (int)(end - start)));
+                if (first >= 0) break;
+                first = predicted;
+            }
+        }
+
+        var merged = new List<PackByteRange>();
+        foreach (var range in selected.OrderBy(r => r.Offset))
+        {
+            if (merged.Count == 0 || range.Offset > merged[^1].Offset + merged[^1].Length)
+                merged.Add(range);
+            else
+            {
+                var last = merged[^1];
+                long end = Math.Max(last.Offset + last.Length, range.Offset + range.Length);
+                merged[^1] = last with { Length = (int)(end - last.Offset) };
+            }
+        }
+        return merged.Sum(r => r.Length) <= MaxPrefixBytes ? merged.ToArray() : [];
+    }
+
+    private static byte[] ReadPrefix(FileStream donor, PackByteRange[] ranges, CancellationToken ct)
+    {
+        byte[] prefix = new byte[ranges.Sum(r => r.Length)];
+        int offset = 0;
+        foreach (var range in ranges)
+        {
+            ct.ThrowIfCancellationRequested();
+            donor.Position = range.Offset;
+            donor.ReadExactly(prefix.AsSpan(offset, range.Length));
+            offset += range.Length;
+        }
+        return prefix;
+    }
+
+    internal static void Validate(PackedObjectEntry item)
+    {
+        bool patch = item.Codec == ObjectCodec.ZstdPatch;
+        if (item.RawSize <= 0 || item.CompressedSize <= 0 || item.Ranges is not { Length: > 0 and <= MaxRanges }
+            || !IsHash(item.Sha256) || patch != (item.DeltaBase != null))
+            throw new InvalidDataException($"Invalid metadata for object {item.Sha256}.");
+        if (item.DeltaBase is { } basis && (item.RawSize > MaxPatchBytes || item.CompressedSize > MaxPatchBytes + MiB
+            || basis.Size <= 0 || !IsHash(basis.Sha256)
+            || !InstancePaths.ValidateRelative(basis.RelPath).StartsWith("client/", StringComparison.OrdinalIgnoreCase)))
+            throw new InvalidDataException($"Invalid base for object {item.Sha256}.");
+        long limit = item.DeltaBase?.Size ?? item.RawSize;
+        long previousEnd = 0;
+        long total = 0;
+        foreach (var range in item.Ranges)
+        {
+            if (range == null || range.Offset < previousEnd || range.Length <= 0 || range.Offset > limit - range.Length
+                || (!patch && range.Length % 16 != 0))
+                throw new InvalidDataException($"Invalid byte range for object {item.Sha256}.");
+            previousEnd = range.Offset + range.Length;
+            total += range.Length;
+        }
+        if (patch && total > MaxPrefixBytes)
+            throw new InvalidDataException($"Delta prefix exceeds its limit for object {item.Sha256}.");
+    }
+
+    private static bool IsHash(string? value) => value is { Length: 64 } && value.All(Uri.IsHexDigit);
+
+    internal static void Decode(PackedObjectEntry item, Stream payload, FileStream output, string? basePath, CancellationToken ct)
+    {
+        if (item.DeltaBase is { } basis)
+        {
+            if (basePath == null) throw new InvalidDataException($"Missing delta base {basis.RelPath} ({basis.Sha256}).");
+            using var donor = File.OpenRead(basePath);
+            if (!Matches(donor, basis, ct))
+                throw new InvalidDataException($"Delta base changed: {basis.RelPath} ({basis.Sha256}).");
+
+            byte[] prefix = ReadPrefix(donor, item.Ranges!, ct);
+            using var decoder = new Decompressor();
+            decoder.SetParameter(ZSTD_dParameter.ZSTD_d_windowLogMax, PatchWindowLog);
+            decoder.RefPrefix(prefix);
+            using var decoded = new DecompressionStream(payload, decoder, leaveOpen: true);
+            byte[] buffer = new byte[TileBytes];
+            for (long remaining = item.RawSize; remaining > 0;)
+            {
+                ct.ThrowIfCancellationRequested();
+                int count = (int)Math.Min(remaining, buffer.Length);
+                decoded.ReadExactly(buffer.AsSpan(0, count));
+                output.Write(buffer, 0, count);
+                remaining -= count;
+            }
+            if (decoded.ReadByte() != -1) throw new InvalidDataException("Unexpected bytes after the patch object.");
+        }
+        else
+        {
+            using var decoded = new DecompressionStream(payload, leaveOpen: true);
+            decoded.SetParameter(ZSTD_dParameter.ZSTD_d_windowLogMax, TextureWindowLog);
+            TransferTextures(decoded, output, item.RawSize, item.Ranges!, restore: true, ct);
+        }
+    }
+}

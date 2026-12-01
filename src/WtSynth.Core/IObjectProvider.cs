@@ -3,8 +3,13 @@ namespace WtSynth.Core;
 public enum ObjectCodec : byte
 {
     Store = 0,
-    Brotli = 1
+    Brotli = 1,
+    ZstdTexture = 2,
+    ZstdPatch = 3
 }
+
+public sealed record PackByteRange(long Offset, int Length);
+public sealed record PackDeltaBase(string RelPath, string Sha256, long Size);
 
 public sealed class PackedObjectEntry
 {
@@ -13,6 +18,12 @@ public sealed class PackedObjectEntry
     public long CompressedSize { get; set; }
     public long RawSize { get; set; }
     public ObjectCodec Codec { get; set; }
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public PackByteRange[]? Ranges { get; set; }
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public PackDeltaBase? DeltaBase { get; set; }
+
+    internal bool RequiresV3 => Codec is ObjectCodec.ZstdTexture or ObjectCodec.ZstdPatch;
 }
 
 /// <summary>

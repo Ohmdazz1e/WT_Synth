@@ -515,6 +515,8 @@ internal static partial class Program
         Console.WriteLine($"  Delete Obsolete   : {plan.FilesToDelete.Count}");
         Console.WriteLine($"  Skip Optional     : {plan.SkipOptionalCount}");
         Console.WriteLine($"  Unresolved Missing: {plan.MissingCount} ({Hashing.FormatBytes(plan.MissingBytes)})");
+        foreach (string missing in Synthesizer.DescribeMissing(plan.FileItems).Take(5))
+            Console.WriteLine($"    {missing}");
 
         if (dryRun) return plan.MissingCount == 0 ? 0 : 3;
 
@@ -581,6 +583,8 @@ internal static partial class Program
             Console.WriteLine($"  Delete Obsolete   : {mPlan.FilesToDelete.Count}");
             Console.WriteLine($"  Skip Optional     : {mPlan.SkipOptionalCount}");
             Console.WriteLine($"  Unresolved Missing: {mPlan.MissingCount} ({Hashing.FormatBytes(mPlan.MissingBytes)})");
+            foreach (string missing in Synthesizer.DescribeMissing(mPlan.FileItems).Take(5))
+                Console.WriteLine($"    {missing}");
 
             if (!execute) return mPlan.MissingCount == 0 ? 0 : 3;
 
@@ -657,6 +661,8 @@ internal static partial class Program
         Console.WriteLine($"  Skip Optional DLC : {plan.SkipOptionalCount,6} files ({Hashing.FormatBytes(plan.SkipOptionalBytes),10})");
         Console.WriteLine($"  Keep User Init    : {plan.KeepUserInitCount,6} files");
         Console.WriteLine($"  Unresolved Missing: {plan.MissingCount,6} files ({Hashing.FormatBytes(plan.MissingBytes),10})");
+        foreach (string missing in Synthesizer.DescribeMissing(plan.Items).Take(5))
+            Console.WriteLine($"    {missing}");
         Console.WriteLine($"  Extra Disk Needed : {Hashing.FormatBytes(plan.EstimatedDiskBytesNeeded)}");
 
         var compat = CompatibilityEvaluator.EvaluateExact(donorPool, recipe, provider, reuseMode, includeInfantry);
@@ -790,7 +796,8 @@ internal static partial class Program
         using var reader = WtPackReader.Open(packPath, password);
 
         Console.WriteLine($"Package      : {reader.PackagePath}");
-        Console.WriteLine($"Encrypted    : {(reader.IsEncrypted ? "Yes (AES-256, Format v2)" : "No (Format v1)")}");
+        Console.WriteLine($"Format       : v{reader.FormatVersion}");
+        Console.WriteLine($"Encrypted    : {(reader.IsEncrypted ? "Yes (AES-256)" : "No")}");
         Console.WriteLine($"Backing Kind : {reader.BackingKind} ({reader.VolumeCount} volume(s))");
         if (!string.IsNullOrEmpty(reader.SourceDescriptor.InnerZipEntryName))
             Console.WriteLine($"ZIP Entry    : {reader.SourceDescriptor.InnerZipEntryName}");

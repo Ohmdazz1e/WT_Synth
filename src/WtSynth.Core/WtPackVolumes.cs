@@ -1343,7 +1343,7 @@ public static class WtPackVolumeTools
             }
             else
             {
-                // Validate input .wtpack framing before copying (supports both unencrypted v1 & encrypted v2 without requiring password)
+                // Validate input framing before copying. Probing encrypted packs does not require a password.
                 var headerInfo = WtPackReader.Probe(fullIn);
                 expectedOutputBytes = headerInfo.PackageFileSize;
                 sourceDesc = $"{Path.GetFileName(inDisplay)} ({inSegments.Count} 卷{(headerInfo.IsEncrypted ? ", 已加密" : "")})";

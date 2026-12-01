@@ -1366,6 +1366,8 @@ public partial class MainWindow : Window
 
                 PlanSummaryText.Text = mSummary;
                 Log(mSummary);
+                foreach (string missing in Synthesizer.DescribeMissing(mPlan.FileItems).Take(5))
+                    Log(missing);
 
                 if (!execute)
                 {
@@ -1473,6 +1475,8 @@ public partial class MainWindow : Window
 
             PlanSummaryText.Text = summary;
             Log(summary);
+            foreach (string missing in Synthesizer.DescribeMissing(plan.Items).Take(5))
+                Log(missing);
 
             if (!execute)
             {
@@ -2615,6 +2619,8 @@ public partial class MainWindow : Window
 
             MigratePatchInfoText.Text = summary;
             Log(summary);
+            foreach (string missing in Synthesizer.DescribeMissing(plan.FileItems).Take(5))
+                Log(missing);
 
             if (!execute)
             {
@@ -3191,6 +3197,7 @@ public partial class MainWindow : Window
                 "diff_scan" => "比较文件",
                 "ingest" => "读取基准清单",
                 "synthesize" => "写入目标",
+                "pack_decode" => "解码并校验补丁",
                 "delta_pack" or "pack" => "写入补丁包",
                 "verify" => "校验文件",
                 "backup_create" => "写入备份",

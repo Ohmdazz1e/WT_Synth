@@ -341,6 +341,20 @@ public static class WopDeltaEngine
                 .OrderByDescending(x => x.Entry.Size)
                 .ThenBy(x => x.Entry.Sha256, StringComparer.Ordinal)
                 .ToList();
+            bool sourceOnDisk = Directory.Exists(sourceInputPath);
+            var sourcePools = new IReadOnlyList<DonorSourceInfo>[]
+            {
+                new[] { new DonorSourceInfo { RootPath = sourceInputPath, IsWopRoot = true } }
+            };
+            bool useV3 = ordered.Any(item =>
+            {
+                if (item.FromPackReader && dstPackReader != null)
+                    return dstPackReader.TryGetObjectInfo(item.Entry.Sha256, out var obj) && obj!.RequiresV3;
+                return compressionLevel != CompressionLevel.NoCompression &&
+                    (WtPackCompression.IsMap(item.Entry.RelPath) ||
+                        (sourceOnDisk && WtPackCompression.IsPatch(item.Entry.RelPath) &&
+                            WtPackCompression.CanEncodePatch(item.Entry.Size)));
+            });
 
             long totalRaw = ordered.Sum(x => x.Entry.Size);
             long estimatedMinOutBytes = compressionLevel == CompressionLevel.NoCompression
@@ -354,7 +368,7 @@ public static class WopDeltaEngine
 
             await Task.Run(async () =>
             {
-                using var writer = new WtPackWriter(outputPackPath, maxVolumeBytes: maxVolumeBytes, password: password);
+                using var writer = new WtPackWriter(outputPackPath, maxVolumeBytes, true, password, useV3);
                 writer.AddRecipe(dstRecipe);
 
                 // Separate already-packed reader objects (fast zero-recompress copy) from disk files (parallel Brotli compression)
@@ -383,6 +397,10 @@ public static class WopDeltaEngine
                 foreach (var entry in readerItems)
                 {
                     ct.ThrowIfCancellationRequested();
+                    if (dstPackReader!.TryGetObjectInfo(entry.Sha256, out var objectInfo)
+                        && objectInfo?.DeltaBase is { } basis && !MatchesSourceRecipe(basis))
+                        throw new InvalidDataException($"Cannot copy {entry.RelPath}: the source WOP recipe lacks delta base " +
+                            $"{basis.RelPath} ({basis.Sha256}). Select an unpacked target WOP directory.");
                     writer.AddRawObjectFromReader(dstPackReader!, entry.Sha256);
                     countDone++;
                     rawDone += entry.Size;
@@ -401,7 +419,8 @@ public static class WopDeltaEngine
                         : new Progress<ProgressUpdate>(p =>
                             progress.Report(new ProgressUpdate("delta_pack", baseCount + p.Completed, totalItems, baseRaw + p.BytesProcessed, totalRaw, p.CurrentItem)));
 
-                    await writer.AddFilesParallelAsync(diskItems, compressionLevel, "delta_pack", mappedProgress, maxParallelism: maxParallelism, ct: ct);
+                    await writer.AddFilesParallelAsync(diskItems, compressionLevel, "delta_pack", mappedProgress,
+                        maxParallelism, ct, sourceOnDisk ? FindSourceBase : null);
                 }
 
                 string desc = string.IsNullOrWhiteSpace(customDescription)
@@ -420,6 +439,15 @@ public static class WopDeltaEngine
                 outputVolumes = writer.OutputVolumePaths.ToList();
                 finalBytes = writer.TotalWrittenBytes;
             }, ct);
+
+            bool MatchesSourceRecipe(PackDeltaBase basis) => srcByPath.TryGetValue(basis.RelPath, out var sourceFile)
+                && sourceFile.Size == basis.Size && sourceFile.Sha256.Equals(basis.Sha256, StringComparison.OrdinalIgnoreCase);
+
+            (PackDeltaBase Base, string Path)? FindSourceBase(string relPath)
+            {
+                var found = WtPackCompression.FindCommonBase(relPath, sourcePools, ct);
+                return found is { } basis && MatchesSourceRecipe(basis.Base) ? found : null;
+            }
 
             sw.Stop();
             return new DeltaPackBuildResult
@@ -476,6 +504,7 @@ public static class WopDeltaEngine
         bool inPlace = srcNorm.Equals(dstNorm, StringComparison.OrdinalIgnoreCase);
         string targetVol = Path.GetPathRoot(dstNorm) ?? "";
         bool targetSupportsHardlinks = !forceCopy && FileSystemHelper.SupportsHardLinks(dstNorm);
+        var deltaSources = donorPool.Sources.Prepend(new DonorSourceInfo { RootPath = srcNorm, IsWopRoot = true }).ToArray();
 
         var plan = new WopMigrationPlan
         {
@@ -647,6 +676,7 @@ public static class WopDeltaEngine
             }
 
             // 4. Extract updated/added file from delta .wtpack
+            string? providerIssue = null;
             if (deltaPack.TryGetObjectInfo(entry.Sha256, out var objInfo) && objInfo != null)
             {
                 if (entry.Role == FileRole.OptionalDlc && !effectiveIncludeInfantry)
@@ -655,13 +685,11 @@ public static class WopDeltaEngine
                     continue;
                 }
 
-                plan.FileItems.Add(new PlanItem
+                if (Synthesizer.PlanExtraction(entry, objInfo, deltaSources, out providerIssue) is { } extraction)
                 {
-                    Entry = entry,
-                    Action = PlanAction.ExtractFromProvider,
-                    CompressedProviderBytes = objInfo.CompressedSize
-                });
-                continue;
+                    plan.FileItems.Add(extraction);
+                    continue;
+                }
             }
 
             // 5. Optional infantry DLC
@@ -672,7 +700,7 @@ public static class WopDeltaEngine
             }
 
             // 6. Missing
-            plan.FileItems.Add(new PlanItem { Entry = entry, Action = PlanAction.MissingUnresolved });
+            plan.FileItems.Add(new PlanItem { Entry = entry, Action = PlanAction.MissingUnresolved, ProviderIssue = providerIssue });
         }
 
         donorPool.FlushCache();
@@ -691,8 +719,7 @@ public static class WopDeltaEngine
     {
         if (plan.MissingCount > 0)
         {
-            var sample = string.Join(", ", plan.FileItems.Where(i => i.Action == PlanAction.MissingUnresolved)
-                .Take(5).Select(i => i.Entry.RelPath));
+            var sample = string.Join(", ", Synthesizer.DescribeMissing(plan.FileItems).Take(5));
             throw new InvalidOperationException($"无法执行版本更迭，缺少 {plan.MissingCount} 个必需文件。示例：{sample}");
         }
 
@@ -719,6 +746,7 @@ public static class WopDeltaEngine
             Synthesizer.SnapshotLinkCandidates(writes, saves.Files), writeBytes, ct);
         try
         {
+            var decoded = await Synthesizer.StageCompressedObjectsAsync(writes, deltaPack, instance, progress, ct);
             instance.StartWriting();
             var synthPlan = new SynthesisPlan
             {
@@ -728,7 +756,7 @@ public static class WopDeltaEngine
                 Items = plan.FileItems
             };
             var synth = await Synthesizer.ExecutePlanAsync(synthPlan, deltaPack, instance, false, verifyExtractedSha256,
-                maxParallelism, progress, ct);
+                maxParallelism, progress, ct, decoded);
 
             int deleted = 0;
             foreach (string relative in deletes)

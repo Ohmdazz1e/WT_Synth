@@ -121,6 +121,8 @@ public sealed class PlanItem
     public string? DonorFullPath { get; set; }
     public bool MatchedByContentAddress { get; set; }
     public long CompressedProviderBytes { get; set; }
+    internal string? DeltaBasePath { get; set; }
+    internal string? ProviderIssue { get; set; }
 }
 
 public sealed class SynthesisPlan

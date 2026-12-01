@@ -131,14 +131,10 @@ public static class Synthesizer
             }
 
             // 3. Extract from ObjectProvider (.wtpack or future HTTP CAS)
-            if (hasProviderObj)
+            string? providerIssue = null;
+            if (hasProviderObj && PlanExtraction(entry, objInfo!, donorPool.Sources, out providerIssue) is { } extraction)
             {
-                plan.Items.Add(new PlanItem
-                {
-                    Entry = entry,
-                    Action = PlanAction.ExtractFromProvider,
-                    CompressedProviderBytes = objInfo!.CompressedSize
-                });
+                plan.Items.Add(extraction);
                 continue;
             }
 
@@ -173,7 +169,7 @@ public static class Synthesizer
             }
 
             // 5. Truly unresolved
-            plan.Items.Add(new PlanItem { Entry = entry, Action = PlanAction.MissingUnresolved });
+            plan.Items.Add(new PlanItem { Entry = entry, Action = PlanAction.MissingUnresolved, ProviderIssue = providerIssue });
         }
 
         donorPool.FlushCache();
@@ -213,9 +209,10 @@ public static class Synthesizer
             checked(plan.EstimatedDiskBytesNeeded + saves.WriteBytes), ct);
         try
         {
+            var decoded = await StageCompressedObjectsAsync(writes, provider, instance, progress, ct);
             instance.StartWriting();
             var result = await ExecutePlanAsync(plan, provider, instance, markHardlinksReadOnly, verifyExtractedSha256,
-                maxParallelism, progress, ct);
+                maxParallelism, progress, ct, decoded);
             if (saveOptions != null && saveOptions.Mode != SaveInheritanceMode.None)
             {
                 result.SaveResult = await Task.Run(() => SaveInheritanceManager.ApplySaveInheritanceCore(saveSource,
@@ -237,6 +234,57 @@ public static class Synthesizer
     internal static PlanItem[] PlannedWrites(IEnumerable<PlanItem> items) =>
         items.Where(i => i.Action is PlanAction.ReuseHardlink or PlanAction.ReuseCopy or PlanAction.ExtractFromProvider).ToArray();
 
+    internal static PlanItem? PlanExtraction(RecipeFileEntry entry, PackedObjectEntry packed,
+        IEnumerable<DonorSourceInfo> sources, out string? issue)
+    {
+        issue = null;
+        string? basePath = null;
+        if (packed.RequiresV3 && packed.RawSize != entry.Size)
+            issue = $"{entry.RelPath}：补丁对象大小与配方不一致。";
+        else if (packed.DeltaBase is { } basis)
+        {
+            basePath = WtPackCompression.FindVerifiedBase(basis, sources);
+            if (basePath == null)
+                issue = $"{entry.RelPath}：缺少匹配的差分基准 {basis.RelPath}（SHA-256 {basis.Sha256}）。";
+        }
+        if (issue != null) return null;
+        return new PlanItem
+        {
+            Entry = entry, Action = PlanAction.ExtractFromProvider, CompressedProviderBytes = packed.CompressedSize,
+            DeltaBasePath = basePath
+        };
+    }
+
+    public static IEnumerable<string> DescribeMissing(IEnumerable<PlanItem> items) => items
+        .Where(item => item.Action == PlanAction.MissingUnresolved)
+        .Select(item => item.ProviderIssue ?? item.Entry.RelPath);
+
+    internal static async Task<Dictionary<PlanItem, string>> StageCompressedObjectsAsync(
+        IEnumerable<PlanItem> items, IObjectProvider provider, InstanceTransaction instance,
+        IProgress<ProgressUpdate>? progress, CancellationToken ct)
+    {
+        var staged = new Dictionary<PlanItem, string>();
+        if (provider is not WtPackReader reader) return staged;
+        var advanced = items.Where(item => item.Action == PlanAction.ExtractFromProvider
+            && reader.TryGetObjectInfo(item.Entry.Sha256, out var packed) && packed!.RequiresV3).ToArray();
+        long total = advanced.Sum(item => item.Entry.Size);
+        long bytes = 0;
+        // Finish decoding before any rename can replace an old file required by a later object.
+        foreach (var item in advanced)
+        {
+            ct.ThrowIfCancellationRequested();
+            string file = instance.WorkFile();
+            await Task.Run(() => reader.ExtractObjectToFileAsync(item.Entry.Sha256, file, true, item.DeltaBasePath, ct), ct);
+            if (new FileInfo(file).Length != item.Entry.Size)
+                throw new InvalidDataException($"Decoded object size differs from recipe: {item.Entry.RelPath}");
+            staged.Add(item, file);
+            bytes += item.Entry.Size;
+            progress?.Report(new ProgressUpdate("pack_decode", staged.Count, advanced.Length, bytes, total, item.Entry.RelPath));
+        }
+        ct.ThrowIfCancellationRequested();
+        return staged;
+    }
+
     internal static HashSet<string> SnapshotLinkCandidates(IEnumerable<PlanItem> writes, ISet<string> saveWrites) =>
         writes.Where(item => (item.Entry.Role is FileRole.ClientCore or FileRole.ClientAsset or FileRole.OptionalDlc)
                 && item.Entry.RelPath.StartsWith("client/", StringComparison.OrdinalIgnoreCase)
@@ -247,10 +295,7 @@ public static class Synthesizer
     {
         if (plan.MissingCount > 0)
         {
-            var sample = string.Join(", ", plan.Items
-                .Where(i => i.Action == PlanAction.MissingUnresolved)
-                .Take(5)
-                .Select(i => i.Entry.RelPath));
+            var sample = string.Join(", ", DescribeMissing(plan.Items).Take(5));
             throw new InvalidOperationException(
                 $"Cannot synthesize: {plan.MissingCount} required file(s) ({Hashing.FormatBytes(plan.MissingBytes)}) are unresolved. Examples: {sample}");
         }
@@ -268,7 +313,7 @@ public static class Synthesizer
 
     internal static async Task<SynthesisResult> ExecutePlanAsync(SynthesisPlan plan, IObjectProvider provider,
         InstanceTransaction instance, bool markHardlinksReadOnly, bool verifyExtractedSha256, int maxParallelism,
-        IProgress<ProgressUpdate>? progress, CancellationToken ct)
+        IProgress<ProgressUpdate>? progress, CancellationToken ct, IReadOnlyDictionary<PlanItem, string> decoded)
     {
         string targetNorm = instance.Root;
         var sw = System.Diagnostics.Stopwatch.StartNew();
@@ -339,8 +384,11 @@ public static class Synthesizer
                         break;
 
                     case PlanAction.ExtractFromProvider:
-                        string extractedFile = instance.WorkFile();
-                        await provider.ExtractObjectToFileAsync(item.Entry.Sha256, extractedFile, verifyExtractedSha256, token);
+                        if (!decoded.TryGetValue(item, out string? extractedFile))
+                        {
+                            extractedFile = instance.WorkFile();
+                            await provider.ExtractObjectToFileAsync(item.Entry.Sha256, extractedFile, verifyExtractedSha256, token);
+                        }
                         InstancePaths.Replace(extractedFile, destPath);
                         Interlocked.Increment(ref extracted);
                         break;

@@ -137,12 +137,17 @@ internal sealed class WtPackFooter
 ///     [AES-256-GCM encrypted Brotli-compressed JSON Footer: 12B Nonce | 16B Tag | Ciphertext]
 ///     [8B FooterBlockLength (LE int64)]
 ///     [8B EndMagic: "WTPKEND2"]
+/// Format v3 has a distinct magic for each encryption mode, reuses the v2 encryption framing,
+/// and defines the ZstdTexture and ZstdPatch object codecs.
 /// Supports O(1) seek random extraction across single or split volumes without temporary extraction.
 /// </summary>
 public sealed class WtPackWriter : IDisposable
 {
     internal static readonly byte[] StartMagic = [(byte)'W', (byte)'T', (byte)'P', (byte)'K', 1, 0, 0, 0];
     internal static readonly byte[] StartMagicV2 = [(byte)'W', (byte)'T', (byte)'P', (byte)'K', 2, 0, 0, 0];
+    internal static readonly byte[] StartMagicV3 = [(byte)'W', (byte)'T', (byte)'P', (byte)'K', 3, 0, 0, 0];
+    internal static readonly byte[] StartMagicV3Encrypted = [(byte)'W', (byte)'T', (byte)'P', (byte)'K', 3, 1, 0, 0];
+    internal static readonly byte[] EndMagicV3 = Encoding.ASCII.GetBytes("WTPKEND3");
     internal static readonly byte[] EndMagic = Encoding.ASCII.GetBytes("WTPKEND1");
     internal static readonly byte[] EndMagicV2 = Encoding.ASCII.GetBytes("WTPKEND2");
 
@@ -153,9 +158,16 @@ public sealed class WtPackWriter : IDisposable
     private readonly byte[]? _authKey;
     private readonly byte[]? _headerBytesV2;
     private bool _finalized;
+    private readonly int _formatVersion;
 
     public WtPackWriter(string outputPath, long maxVolumeBytes = 0, bool keepSingleVolumePlainName = true, string? password = null)
+        : this(outputPath, maxVolumeBytes, keepSingleVolumePlainName, password, useV3: false)
     {
+    }
+
+    internal WtPackWriter(string outputPath, long maxVolumeBytes, bool keepSingleVolumePlainName, string? password, bool useV3)
+    {
+        _formatVersion = useV3 ? 3 : string.IsNullOrEmpty(password) ? 1 : 2;
         if (maxVolumeBytes > 0)
         {
             long? fsLimit = FileSystemHelper.GetMaxSingleFileBytes(outputPath);
@@ -176,7 +188,7 @@ public sealed class WtPackWriter : IDisposable
             byte[] keyCheckTag = WtPackCrypto.ComputeKeyCheckTag(_authKey, salt);
 
             byte[] header = new byte[WtPackCrypto.HeaderSizeV2];
-            Buffer.BlockCopy(StartMagicV2, 0, header, 0, 8);
+            Buffer.BlockCopy(useV3 ? StartMagicV3Encrypted : StartMagicV2, 0, header, 0, 8);
             BinaryPrimitives.WriteUInt32LittleEndian(header.AsSpan(8, 4), WtPackCrypto.FlagEncrypted);
             BinaryPrimitives.WriteInt32LittleEndian(header.AsSpan(12, 4), iterations);
             Buffer.BlockCopy(salt, 0, header, 16, WtPackCrypto.SaltSize);
@@ -187,7 +199,7 @@ public sealed class WtPackWriter : IDisposable
         }
         else
         {
-            _stream.Write(StartMagic, 0, StartMagic.Length);
+            _stream.Write(useV3 ? StartMagicV3 : StartMagic, 0, StartMagic.Length);
         }
     }
 
@@ -462,6 +474,12 @@ public sealed class WtPackWriter : IDisposable
         IProgress<ProgressUpdate>? progress = null,
         int maxParallelism = 0,
         CancellationToken ct = default)
+        => await AddFilesParallelAsync(items, level, progressPhase, progress, maxParallelism, ct, findBase: null);
+
+    internal async Task AddFilesParallelAsync(
+        IReadOnlyList<(string Sha256, string SourceFilePath, long Size, string SampleRelPath)> items,
+        CompressionLevel level, string progressPhase, IProgress<ProgressUpdate>? progress, int maxParallelism,
+        CancellationToken ct, Func<string, (PackDeltaBase Base, string Path)?>? findBase)
     {
         if (items.Count == 0) return;
 
@@ -482,10 +500,12 @@ public sealed class WtPackWriter : IDisposable
 
         using var workerSlots = new SemaphoreSlim(degree, degree);
         // Byte budget (256 MB) for in-memory compressed buffers so concurrent medium/large files never spike RAM
-        const int budgetUnitsTotal = 256; // 1 unit = 1 MB
+        // Reserve headroom for the serial v3 encoder while workers hold legacy payloads.
+        int budgetUnitsTotal = _formatVersion == 3 ? 128 : 256;
         using var memBudget = new SemaphoreSlim(budgetUnitsTotal, budgetUnitsTotal);
         using var linkedCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
         CancellationToken linkedCt = linkedCts.Token;
+        var seen = _objects.Keys.ToHashSet(StringComparer.OrdinalIgnoreCase);
 
         static int EstimateBudgetUnits(long size)
         {
@@ -500,7 +520,7 @@ public sealed class WtPackWriter : IDisposable
                 foreach (var item in items)
                 {
                     linkedCt.ThrowIfCancellationRequested();
-                    if (_objects.ContainsKey(item.Sha256))
+                    if (!seen.Add(item.Sha256))
                         continue;
 
                     int units = EstimateBudgetUnits(item.Size);
@@ -526,7 +546,7 @@ public sealed class WtPackWriter : IDisposable
                         {
                             workerSlots.Release();
                         }
-                    }, linkedCt);
+                    }, CancellationToken.None);
 
                     try
                     {
@@ -534,15 +554,12 @@ public sealed class WtPackWriter : IDisposable
                     }
                     catch
                     {
-                        // Observe & dispose if write cancelled
-                        _ = prepTask.ContinueWith(t =>
+                        try
                         {
-                            if (t.IsCompletedSuccessfully)
-                            {
-                                t.Result.Dispose();
-                                memBudget.Release(capturedUnits);
-                            }
-                        }, TaskScheduler.Default);
+                            using var abandoned = await prepTask;
+                            memBudget.Release(capturedUnits);
+                        }
+                        catch { }
                         throw;
                     }
                 }
@@ -564,7 +581,9 @@ public sealed class WtPackWriter : IDisposable
                 try
                 {
                     ct.ThrowIfCancellationRequested();
-                    AddPreparedObject(prepared);
+                    if (_formatVersion < 3 || level == CompressionLevel.NoCompression
+                        || !TryAddOptimized(prepared, sampleRel, findBase, ct))
+                        AddPreparedObject(prepared);
                 }
                 finally
                 {
@@ -606,7 +625,85 @@ public sealed class WtPackWriter : IDisposable
         }
     }
 
-    private static void CopyStreamPooled(Stream source, Stream destination, int bufferSize)
+    private bool TryAddOptimized(PreparedPackObject prepared, string relPath,
+        Func<string, (PackDeltaBase Base, string Path)?>? findBase, CancellationToken ct)
+    {
+        if (prepared.RawSize == 0) return false;
+        if (WtPackCompression.IsMap(relPath))
+        {
+            using var input = File.OpenRead(prepared.SourceFilePath);
+            var ranges = WtPackCompression.FindTextures(input, ct);
+            if (ranges.Length == 0) return false;
+            string path = Path.Combine(Path.GetTempPath(), "wtsynth-" + Guid.NewGuid().ToString("N"));
+            using var encoded = new FileStream(path, FileMode.CreateNew, FileAccess.ReadWrite, FileShare.None,
+                128 * 1024, FileOptions.DeleteOnClose);
+            WtPackCompression.EncodeTextures(input, encoded, ranges, ct);
+            long candidateSize = encoded.Length + 128 + 32 * ranges.Length;
+            long baseline = prepared.StreamFromDisk ? prepared.RawSize : prepared.PayloadLength;
+            if (prepared.StreamFromDisk && prepared.Codec == ObjectCodec.Brotli && candidateSize < baseline)
+            {
+                using var counter = new PayloadLengthCounter();
+                input.Position = 0;
+                using (var brotli = new BrotliStream(counter, prepared.CompressionLevel, leaveOpen: true))
+                    CopyStreamPooled(input, brotli, 1024 * 1024, ct);
+                baseline = counter.Length;
+            }
+            if (candidateSize >= baseline) return false;
+            CheckSource(input, prepared, ct);
+            encoded.Position = 0;
+            AddOptimized(prepared, ObjectCodec.ZstdTexture, ranges, null,
+                dst => CopyStreamPooled(encoded, dst, 128 * 1024, ct));
+            return true;
+        }
+
+        if (!WtPackCompression.IsPatch(relPath) || !WtPackCompression.CanEncodePatch(prepared.RawSize)
+            || findBase?.Invoke(relPath) is not { } basis) return false;
+        using var target = File.OpenRead(prepared.SourceFilePath);
+        var patch = WtPackCompression.EncodePatch(target, basis.Base, basis.Path, ct);
+        if (patch is not { } delta || delta.Payload.Length + 256L + basis.Base.RelPath.Length * 4L
+            + 32L * delta.Ranges.Length >= prepared.PayloadLength * 0.85) return false;
+        CheckSource(target, prepared, ct);
+        AddOptimized(prepared, ObjectCodec.ZstdPatch, delta.Ranges, basis.Base, dst => dst.Write(delta.Payload));
+        return true;
+    }
+
+    private static void CheckSource(FileStream input, PreparedPackObject prepared, CancellationToken ct)
+    {
+        input.Position = 0;
+        ct.ThrowIfCancellationRequested();
+        if (input.Length != prepared.RawSize ||
+            !Convert.ToHexString(SHA256.HashData(input)).Equals(prepared.Sha256, StringComparison.OrdinalIgnoreCase))
+            throw new IOException($"Source file changed since the recipe was built: {prepared.SourceFilePath}");
+    }
+
+    private void AddOptimized(PreparedPackObject prepared, ObjectCodec codec, PackByteRange[] ranges,
+        PackDeltaBase? basis, Action<Stream> write)
+    {
+        long offset = _stream.Position;
+        _objects.Add(prepared.Sha256, new PackedObjectEntry
+        {
+            Sha256 = prepared.Sha256, Offset = offset, CompressedSize = WriteObjectStream(write),
+            RawSize = prepared.RawSize, Codec = codec, Ranges = ranges, DeltaBase = basis
+        });
+    }
+
+    private sealed class PayloadLengthCounter : Stream
+    {
+        private long _length;
+        public override long Length => _length;
+        public override bool CanRead => false;
+        public override bool CanSeek => false;
+        public override bool CanWrite => true;
+        public override long Position { get => _length; set => throw new NotSupportedException(); }
+        public override void Write(byte[] buffer, int offset, int count) => _length += count;
+        public override void Write(ReadOnlySpan<byte> buffer) => _length += buffer.Length;
+        public override void Flush() { }
+        public override int Read(byte[] buffer, int offset, int count) => throw new NotSupportedException();
+        public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
+        public override void SetLength(long value) => throw new NotSupportedException();
+    }
+
+    private static void CopyStreamPooled(Stream source, Stream destination, int bufferSize, CancellationToken ct = default)
     {
         byte[] buf = ArrayPool<byte>.Shared.Rent(bufferSize);
         try
@@ -614,6 +711,7 @@ public sealed class WtPackWriter : IDisposable
             int read;
             while ((read = source.Read(buf, 0, bufferSize)) > 0)
             {
+                ct.ThrowIfCancellationRequested();
                 destination.Write(buf, 0, read);
             }
         }
@@ -678,6 +776,8 @@ public sealed class WtPackWriter : IDisposable
 
         if (!sourceReader.TryGetObjectInfo(sha256, out var srcObj) || srcObj == null)
             throw new KeyNotFoundException($"Object {sha256} not found in source .wtpack.");
+        if (srcObj.RequiresV3 && _formatVersion < 3)
+            throw new InvalidOperationException("This object requires .wtpack v3.");
 
         long offset = _stream.Position;
         long storedSize;
@@ -702,7 +802,9 @@ public sealed class WtPackWriter : IDisposable
             Offset = offset,
             CompressedSize = storedSize,
             RawSize = srcObj.RawSize,
-            Codec = srcObj.Codec
+            Codec = srcObj.Codec,
+            Ranges = srcObj.Ranges,
+            DeltaBase = srcObj.DeltaBase
         };
         _objects[entry.Sha256] = entry;
         return entry;
@@ -721,7 +823,7 @@ public sealed class WtPackWriter : IDisposable
 
         var footer = new WtPackFooter
         {
-            FormatVersion = IsEncrypted ? 2 : 1,
+            FormatVersion = _formatVersion,
             CreatedAtUtc = DateTime.UtcNow.ToString("O"),
             Description = description,
             PackKind = packKind,
@@ -741,16 +843,9 @@ public sealed class WtPackWriter : IDisposable
         }
 
         byte[] footerBytes = compFooter.ToArray();
-        byte[] endMagic;
         if (IsEncrypted)
-        {
             footerBytes = WtPackCrypto.EncryptFooterGcm(footerBytes, _encryptionKey!, _headerBytesV2!);
-            endMagic = EndMagicV2;
-        }
-        else
-        {
-            endMagic = EndMagic;
-        }
+        byte[] endMagic = _formatVersion == 3 ? EndMagicV3 : IsEncrypted ? EndMagicV2 : EndMagic;
 
         _stream.Write(footerBytes, 0, footerBytes.Length);
 
@@ -896,11 +991,11 @@ public sealed class WtPackReader : IObjectProvider
     {
         var source = WtPackVolumeResolver.Resolve(packagePath);
         using var fs = new SegmentedReadStream(source, useAsync: false, bufferSize: 64 * 1024);
-        var (formatVersion, _, _, _) = ReadAndValidateFraming(source, fs);
+        var (formatVersion, encryptedHeader, _, _) = ReadAndValidateFraming(source, fs);
         return new WtPackHeaderInfo
         {
             FormatVersion = formatVersion,
-            IsEncrypted = formatVersion >= 2,
+            IsEncrypted = encryptedHeader != null,
             PackageFileSize = source.LogicalLength,
             SourceDescriptor = source
         };
@@ -927,12 +1022,19 @@ public sealed class WtPackReader : IObjectProvider
             expectedEndMagic = WtPackWriter.EndMagic;
             minFooterPos = 8;
         }
-        else if (start.AsSpan().SequenceEqual(WtPackWriter.StartMagicV2))
+        else if (start.AsSpan().SequenceEqual(WtPackWriter.StartMagicV3))
+        {
+            formatVersion = 3;
+            expectedEndMagic = WtPackWriter.EndMagicV3;
+            minFooterPos = 8;
+        }
+        else if (start.AsSpan().SequenceEqual(WtPackWriter.StartMagicV2)
+            || start.AsSpan().SequenceEqual(WtPackWriter.StartMagicV3Encrypted))
         {
             if (fs.Length < WtPackCrypto.HeaderSizeV2 + 16)
                 throw new InvalidDataException($"无效的加密 .wtpack 文件（体积过小）：{source.DisplayPath}");
-            formatVersion = 2;
-            expectedEndMagic = WtPackWriter.EndMagicV2;
+            formatVersion = start[4];
+            expectedEndMagic = formatVersion == 3 ? WtPackWriter.EndMagicV3 : WtPackWriter.EndMagicV2;
             minFooterPos = WtPackCrypto.HeaderSizeV2;
 
             headerV2 = new byte[WtPackCrypto.HeaderSizeV2];
@@ -973,12 +1075,12 @@ public sealed class WtPackReader : IObjectProvider
 
         byte[]? encKey = null;
 
-        if (formatVersion == 1)
+        if (headerV2 == null)
         {
             if (!string.IsNullOrEmpty(pwd))
                 throw new WtPackPasswordException("密码错误：该补丁包/升级包未设置密码（请将密码留空）。", passwordWasEmpty: false, isPackEncrypted: false);
         }
-        else if (formatVersion == 2)
+        else
         {
             if (string.IsNullOrEmpty(pwd))
                 throw new WtPackPasswordException("密码错误：该补丁包/升级包已设置密码保护，请输入正确密码。", passwordWasEmpty: true, isPackEncrypted: true);
@@ -1043,6 +1145,18 @@ public sealed class WtPackReader : IObjectProvider
             var footer = JsonSerializer.Deserialize<WtPackFooter>(br, RecipeSerializer.CompactJsonOptions)
                 ?? throw new InvalidDataException("无法反序列化 .wtpack 索引表。");
 
+            if (footer.FormatVersion != formatVersion)
+                throw new InvalidDataException("The .wtpack header and footer versions differ.");
+            long headerSize = headerV2?.Length ?? 8;
+            foreach (var obj in footer.Objects)
+            {
+                if (!Enum.IsDefined(obj.Codec) || (obj.RequiresV3 && formatVersion < 3)
+                    || (!obj.RequiresV3 && (obj.DeltaBase != null || obj.Ranges != null))
+                    || obj.RawSize < 0 || obj.CompressedSize < 0 || obj.Offset < headerSize
+                    || obj.Offset > footerPos - obj.CompressedSize)
+                    throw new InvalidDataException($"Invalid .wtpack entry: {obj.Sha256}");
+                if (obj.RequiresV3) WtPackCompression.Validate(obj);
+            }
             return new WtPackReader(source, footer, encKey);
         }
         catch
@@ -1064,6 +1178,10 @@ public sealed class WtPackReader : IObjectProvider
         string destinationPath,
         bool verifySha256 = true,
         CancellationToken ct = default)
+        => await ExtractObjectToFileAsync(sha256, destinationPath, verifySha256, null, ct);
+
+    internal async Task ExtractObjectToFileAsync(
+        string sha256, string destinationPath, bool verifySha256, string? deltaBasePath, CancellationToken ct)
     {
         if (!_index.TryGetValue(sha256, out var obj))
             throw new KeyNotFoundException($"Object {sha256} not found in {_source.DisplayPath}");
@@ -1126,33 +1244,42 @@ public sealed class WtPackReader : IObjectProvider
                         compressedStream = slice;
                     }
 
-                    Stream source;
-                    if (obj.Codec == ObjectCodec.Brotli)
+                    if (obj.RequiresV3)
                     {
-                        brotliStream = new BrotliStream(compressedStream, CompressionMode.Decompress, leaveOpen: true);
-                        source = brotliStream;
+                        using var decoded = new FileStream(tempPath, FileMode.Create, FileAccess.Write, FileShare.None);
+                        try
+                        {
+                            WtPackCompression.Decode(obj, compressedStream, decoded, deltaBasePath, ct);
+                        }
+                        catch (Exception ex) when (ex is ZstdSharp.ZstdException or EndOfStreamException)
+                        {
+                            throw new InvalidDataException($"Damaged compressed object {obj.Sha256}.", ex);
+                        }
+                        decoded.Flush(flushToDisk: true);
                     }
                     else
                     {
-                        source = compressedStream;
-                    }
+                        Stream source = compressedStream;
+                        if (obj.Codec == ObjectCodec.Brotli)
+                            source = brotliStream = new BrotliStream(compressedStream, CompressionMode.Decompress, leaveOpen: true);
 
-                    using var sha = verifySha256 ? IncrementalHash.CreateHash(HashAlgorithmName.SHA256) : null;
-                    using (var dst = new FileStream(tempPath, FileMode.Create, FileAccess.Write, FileShare.None, 256 * 1024, FileOptions.Asynchronous))
-                    {
-                        int read;
-                        while ((read = await source.ReadAsync(buf.AsMemory(0, 256 * 1024), ct)) > 0)
+                        using var sha = verifySha256 ? IncrementalHash.CreateHash(HashAlgorithmName.SHA256) : null;
+                        using (var dst = new FileStream(tempPath, FileMode.Create, FileAccess.Write, FileShare.None, 256 * 1024, FileOptions.Asynchronous))
                         {
-                            await dst.WriteAsync(buf.AsMemory(0, read), ct);
-                            sha?.AppendData(buf.AsSpan(0, read));
+                            int read;
+                            while ((read = await source.ReadAsync(buf.AsMemory(0, 256 * 1024), ct)) > 0)
+                            {
+                                await dst.WriteAsync(buf.AsMemory(0, read), ct);
+                                sha?.AppendData(buf.AsSpan(0, read));
+                            }
                         }
-                    }
 
-                    if (sha != null)
-                    {
-                        string actual = Convert.ToHexString(sha.GetHashAndReset()).ToLowerInvariant();
-                        if (!actual.Equals(obj.Sha256, StringComparison.OrdinalIgnoreCase))
-                            throw new InvalidDataException($"SHA-256 verification failed extracting {obj.Sha256}: got {actual}");
+                        if (sha != null)
+                        {
+                            string actual = Convert.ToHexString(sha.GetHashAndReset()).ToLowerInvariant();
+                            if (!actual.Equals(obj.Sha256, StringComparison.OrdinalIgnoreCase))
+                                throw new InvalidDataException($"SHA-256 verification failed extracting {obj.Sha256}: got {actual}");
+                        }
                     }
                 }
                 finally
@@ -1164,6 +1291,13 @@ public sealed class WtPackReader : IObjectProvider
                     aes?.Dispose();
                     slice?.Dispose();
                 }
+            }
+
+            if (obj.RequiresV3)
+            {
+                string actual = await InstancePaths.HashAsync(tempPath, ct);
+                if (new FileInfo(tempPath).Length != obj.RawSize || !actual.Equals(obj.Sha256, StringComparison.OrdinalIgnoreCase))
+                    throw new InvalidDataException($"SHA-256 or size verification failed extracting {obj.Sha256}.");
             }
 
             if (File.Exists(destinationPath))
@@ -1225,6 +1359,8 @@ public sealed class HttpObjectProvider : IObjectProvider
         if (!_remoteIndex.TryGetValue(sha256, out var obj))
             throw new KeyNotFoundException($"Remote object {sha256} not in index.");
 
+        if (obj.Codec is not (ObjectCodec.Store or ObjectCodec.Brotli))
+            throw new InvalidDataException($"Unsupported HTTP object codec: {obj.Codec}.");
         string ext = obj.Codec == ObjectCodec.Brotli ? ".br" : ".raw";
         string url = $"{_baseUrl}/objects/{obj.Sha256[..2]}/{obj.Sha256}{ext}";
         Directory.CreateDirectory(Path.GetDirectoryName(Path.GetFullPath(destinationPath))!);

@@ -160,16 +160,22 @@ public static class Packager
         var packInputs = ordered
             .Select(kv => (kv.Key, kv.Value.SourceFilePath, kv.Value.Size, kv.Value.SampleRelPath))
             .ToList();
+        var pools = referenceOnlinePools.Select(pool => pool.Sources).ToArray();
+        bool allowDelta = reuseMode == ReuseMode.SmallerSizeAllMatching && pools.Length > 0;
+        bool useV3 = compressionLevel != CompressionLevel.NoCompression && packInputs.Any(item =>
+            WtPackCompression.IsMap(item.SampleRelPath) ||
+            (allowDelta && WtPackCompression.IsPatch(item.SampleRelPath) && WtPackCompression.CanEncodePatch(item.Size)));
 
         await Task.Run(async () =>
         {
-            using var writer = new WtPackWriter(outputPackPath, maxVolumeBytes: maxVolumeBytes, password: password);
+            using var writer = new WtPackWriter(outputPackPath, maxVolumeBytes, true, password, useV3);
             foreach (var recipe in effectiveRecipes)
             {
                 writer.AddRecipe(recipe);
             }
 
-            await writer.AddFilesParallelAsync(packInputs, compressionLevel, "pack", progress, maxParallelism: 0, ct: ct);
+            await writer.AddFilesParallelAsync(packInputs, compressionLevel, "pack", progress, maxParallelism: 0, ct,
+                allowDelta ? relPath => WtPackCompression.FindCommonBase(relPath, pools, ct) : null);
 
             string desc = description ?? $"WOP Pack ({string.Join(", ", effectiveRecipes.Select(r => r.WopVersion))}); reuseMode={reuseMode}; optionalInfantry={includeOptionalInfantry}";
             writer.FinalizePackage(desc, reuseMode);

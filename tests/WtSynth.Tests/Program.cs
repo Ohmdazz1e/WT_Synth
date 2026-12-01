@@ -2,10 +2,25 @@ using System.Diagnostics;
 using System.IO.Compression;
 using WtSynth.Core;
 
-internal static class Program
+internal static partial class Program
 {
     private static async Task<int> Main(string[] args)
     {
+        if (args is ["--v3-migration-worker", var instance, var package, var milestone, var signalPath])
+        {
+            using var reader = WtPackReader.Open(package, "fixture");
+            var plan = WopDeltaEngine.BuildMigrationPlan(reader, new DonorPool(), instance, instance);
+            await WopDeltaEngine.ApplyMigrationAsync(plan, reader, maxParallelism: 1,
+                progress: new InlineProgress(update =>
+                {
+                    if (update.Phase != milestone || update.Completed != 1) return;
+                    File.WriteAllText(signalPath, update.CurrentItem);
+                    using var hold = new ManualResetEventSlim();
+                    hold.Wait(TimeSpan.FromSeconds(25));
+                }));
+            return 0;
+        }
+
         if (args is ["--restore-worker", var root, var backup, var signal])
         {
             await UserBackupManager.RestoreAsync(backup, root, new BackupRestoreOptions(Accounts: ["a"], SafetyBackup: false),
@@ -33,6 +48,8 @@ internal static class Program
             (nameof(ExternalHardLink), ExternalHardLink),
             (nameof(SnapshotLinkAndCancellation), SnapshotLinkAndCancellation),
             (nameof(InsufficientSpace), InsufficientSpace),
+            (nameof(V3MigrationAndRecovery), V3MigrationAndRecovery),
+            (nameof(V3OnlinePackage), V3OnlinePackage),
             (nameof(IgnoreBackupStorage), IgnoreBackupStorage)
         ];
         int failed = 0;

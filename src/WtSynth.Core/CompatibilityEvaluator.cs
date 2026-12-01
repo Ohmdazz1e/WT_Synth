@@ -534,6 +534,7 @@ public static class CompatibilityEvaluator
 
         var catMap = new Dictionary<string, (CompatibilityCategoryStat Stat, int Order)>();
         var missingList = new List<MissingFileSample>();
+        int standaloneFiles = 0;
 
         foreach (var entry in targetRecipe.Files)
         {
@@ -564,7 +565,13 @@ public static class CompatibilityEvaluator
             stat.TotalFiles++;
             stat.TotalBytes += entry.Size;
 
-            bool inPack = provider != null && provider.TryGetObjectInfo(entry.Sha256, out var objInfo) && objInfo != null;
+            PackedObjectEntry? objInfo = null;
+            bool inPack = provider != null && provider.TryGetObjectInfo(entry.Sha256, out objInfo) && objInfo != null;
+            if (inPack && objInfo!.DeltaBase == null) standaloneFiles++;
+            if (inPack && objInfo is { RequiresV3: true })
+                inPack = exact
+                    ? Synthesizer.PlanExtraction(entry, objInfo, donorPool!.Sources, out _) != null
+                    : objInfo.DeltaBase == null && objInfo.RawSize == entry.Size;
             if (inPack)
             {
                 report.PackTotalCoverFiles++;
@@ -613,7 +620,8 @@ public static class CompatibilityEvaluator
             }
         }
 
-        report.PackIsSelfContained = report.TotalRequiredFiles > 0 && report.PackTotalCoverFiles >= report.TotalRequiredFiles;
+        report.PackIsSelfContained = report.TotalRequiredFiles > 0 && standaloneFiles >= report.TotalRequiredFiles
+            && report.PackTotalCoverFiles >= report.TotalRequiredFiles;
 
         // Populate estimated category metrics in QuickEstimate mode using empirical WT volatility profiles
         if (!exact)

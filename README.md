@@ -3,13 +3,13 @@
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 
 **English Overview:**
-WtSynth is an open-source, zero-dependency .NET 8 (WPF GUI + CLI) utility for managing, deduplicating, upgrading, and verifying local War Thunder Offline (WOP) installations on Windows. It uses a **Multi-Source Donor Pool + Content-Addressed Archive (`.wtpack`) + Declarative SHA-256 Recipe** architecture to reuse existing local game files via NTFS hardlinks (zero extra disk usage), build and apply bidirectional differential upgrade/downgrade patches (with multi-volume FAT32 splitting, selective diff file retention, and save inheritance/backup), and run fast or full byte-level SHA-256 integrity checks.
+WtSynth is an open-source .NET 8 (WPF GUI + CLI) utility for managing, deduplicating, upgrading, and verifying local War Thunder Offline (WOP) installations on Windows. It uses a **Multi-Source Donor Pool + Content-Addressed Archive (`.wtpack`) + Declarative SHA-256 Recipe** architecture to reuse existing local game files via NTFS hardlinks (zero extra disk usage), build and apply bidirectional differential upgrade/downgrade patches (with multi-volume FAT32 splitting, selective diff file retention, and save inheritance/backup), and run fast or full byte-level SHA-256 integrity checks.
 
 > **Disclaimer:** WtSynth does **not** contain or distribute any copyrighted game client assets. It operates strictly on local user-provided files.
 
 ---
 
-纯 C# (.NET 8) 零第三方依赖实现，采用 **多源素材池（Donor Pool）+ 内容寻址对象仓（CAS `.wtpack`）+ 声明式 SHA-256 配方（Recipe）** 架构，支持从任意 N 个战雷在线版目录合成任意 M 个版本的 WOP 离线版、制作与执行双向升降级差分包、存档继承与备份、差异文件搜索与复选保留，并预留未来 `HttpObjectProvider` 联网按需拉取接口。
+采用 .NET 8、**多源素材池（Donor Pool）+ 内容寻址对象仓（CAS `.wtpack`）+ 声明式 SHA-256 配方（Recipe）** 架构，支持从任意 N 个战雷在线版目录合成任意 M 个版本的 WOP 离线版、制作与执行双向升降级差分包、存档继承与备份、差异文件搜索与复选保留，并预留未来 `HttpObjectProvider` 联网按需拉取接口。
 
 ## 已产出交付物
 
@@ -29,7 +29,7 @@ WtSynth is an open-source, zero-dependency .NET 8 (WPF GUI + CLI) utility for ma
 2. 在新版所在电脑上，进入同一页，在「源 WOP」点击 **选包/清单** 并打开收到的清单。在「目标 WOP」选本机新版目录，再指定 `.wtpack` 输出路径。可先在高级选项打开 **差异复选窗口**，确认新增、修改和移除的文件。
 3. 点击 **生成升级 / 降级包**，把生成的 `.wtpack` 发回标准版所在电脑，在 **版本迁移** 中载入并应用。
 
-清单只记录版本、文件相对路径、大小及 SHA-256 等校验信息。扫描会跳过个人账号存档目录。制作完成后，升级包沿用现有 `.wtpack` 格式。
+清单记录版本、文件相对路径、大小及 SHA-256 等校验信息。扫描会跳过个人账号存档目录。仅凭清单制包时，变更文件以可独立解码的对象存储。
 
 ```powershell
 # 标准版电脑
@@ -40,6 +40,10 @@ wt-synth diff-pack --from "D:\baseline.wtrecipe.br" --to "D:\WOP-new" --out "D:\
 ```
 
 ## 常用开发端命令（`wt-synth.exe`）
+
+支持 `.wtpack` v1、v2 和 v3。v3 使用纯托管 `ZstdSharp.Port`，分卷和密码保护均可使用。压缩打包时，符合条件的地图会尝试对原始 DXT5 纹理做可逆重排。“更小体积”包和使用实际旧版目录制作的升级包会尝试为 `client/patch/` 对象选取基准片段。差分对象需要匹配的基准 SHA-256，合成和迁移会在写入游戏文件前完成新对象的解码和校验。打开 v3 包需要支持 v3 的 WtSynth。
+
+原地迁移生成的恢复点保存在实例目录中，回滚直接读取其中的旧文件。`.wtbackup` 是独立的用户数据归档，可用于恢复存档、配置和所选内容。
 
 ### 1. 录入新版本 WOP（生成配方与 SHA-256 表）
 ```powershell
