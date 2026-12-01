@@ -1,6 +1,15 @@
-# WtSynth — 战争雷霆离线版多版本合成与完整性校验工具
+# WtSynth — War Thunder Offline Multi-Version Synthesizer & Verifier / 战争雷霆离线版多版本合成与完整性校验工具
 
-纯 C# (.NET 8) 零第三方依赖实现，采用 **多源素材池（Donor Pool）+ 内容寻址对象仓（CAS `.wtpack`）+ 声明式 SHA-256 配方（Recipe）** 架构，支持从任意 N 个战雷在线版目录合成任意 M 个版本的 WOP 离线版，并预留未来 `HttpObjectProvider` 联网按需拉取接口。
+[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
+
+**English Overview:**
+WtSynth is an open-source, zero-dependency .NET 8 (WPF GUI + CLI) utility for managing, deduplicating, upgrading, and verifying local War Thunder Offline (WOP) installations on Windows. It uses a **Multi-Source Donor Pool + Content-Addressed Archive (`.wtpack`) + Declarative SHA-256 Recipe** architecture to reuse existing local game files via NTFS hardlinks (zero extra disk usage), build and apply bidirectional differential upgrade/downgrade patches (with multi-volume FAT32 splitting, selective diff file retention, and save inheritance/backup), and run fast or full byte-level SHA-256 integrity checks.
+
+> **Disclaimer:** WtSynth does **not** contain or distribute any copyrighted game client assets. It operates strictly on local user-provided files.
+
+---
+
+纯 C# (.NET 8) 零第三方依赖实现，采用 **多源素材池（Donor Pool）+ 内容寻址对象仓（CAS `.wtpack`）+ 声明式 SHA-256 配方（Recipe）** 架构，支持从任意 N 个战雷在线版目录合成任意 M 个版本的 WOP 离线版、制作与执行双向升降级差分包、存档继承与备份、差异文件搜索与复选保留，并预留未来 `HttpObjectProvider` 联网按需拉取接口。
 
 ## 已产出交付物
 
@@ -78,3 +87,20 @@
 dotnet publish src\WtSynth.Gui\WtSynth.Gui.csproj -c Release -r win-x64 --self-contained false -p:PublishSingleFile=true -p:_RequiresILLinkPack=false -p:DebugType=none -p:DebugSymbols=false -o dist\gui_exe
 ```
 > 若希望目标玩家机器连 .NET 8 桌面运行时都不用装，在联网环境下把 `--self-contained false` 改为 `--self-contained true` 即可产出完全自包含单文件 EXE。
+
+---
+
+## Code Signing Policy & Privacy Policy
+
+### Code Signing Policy
+- Release binaries published on GitHub are built deterministically from public source code in this repository via GitHub Actions (`.github/workflows/build.yml`).
+- Repository maintainers and release approvers: [OhmDazzle](https://github.com/Ohmdazz1e).
+- Once enrolled in free code signing provided by [SignPath.io](https://signpath.io/) with a certificate by [SignPath Foundation](https://signpath.org/), signed release binaries will be produced exclusively from verified CI builds in this repository.
+
+### Privacy Policy
+- WtSynth is an offline local file utility. It does **not** collect, store, or transmit any personal data, telemetry, analytics, or user files to any remote server.
+- No network connections are made during normal operation unless the user explicitly clicks the GitHub repository link in the About tab.
+
+## License
+
+This project is licensed under the **MIT License** — see the [LICENSE](LICENSE) file for details.
