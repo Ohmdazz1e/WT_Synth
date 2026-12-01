@@ -5,7 +5,8 @@ public enum ObjectCodec : byte
     Store = 0,
     Brotli = 1,
     ZstdTexture = 2,
-    ZstdPatch = 3
+    ZstdPatch = 3,
+    ZstdSegmentDelta = 4
 }
 
 public sealed record PackByteRange(long Offset, int Length);
@@ -23,7 +24,7 @@ public sealed class PackedObjectEntry
     [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
     public PackDeltaBase? DeltaBase { get; set; }
 
-    internal bool RequiresV3 => Codec is ObjectCodec.ZstdTexture or ObjectCodec.ZstdPatch;
+    internal bool RequiresV3 => Codec is ObjectCodec.ZstdTexture or ObjectCodec.ZstdPatch or ObjectCodec.ZstdSegmentDelta;
 }
 
 /// <summary>

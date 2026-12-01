@@ -8,6 +8,8 @@
     <LangVersion>latest</LangVersion>
     <AssemblyName>WtSynth</AssemblyName>
     <Version>1.2.0</Version>
+    <FileVersion>1.2.0.2</FileVersion>
+    <InformationalVersion>1.2.0-r2</InformationalVersion>
     <ApplicationIcon>Assets\WtSynth.ico</ApplicationIcon>
     <Authors>OhmDazzle</Authors>
     <Company>OhmDazzle</Company>

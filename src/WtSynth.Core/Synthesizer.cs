@@ -90,6 +90,7 @@ public static class Synthesizer
             }
 
             bool hasProviderObj = provider.TryGetObjectInfo(entry.Sha256, out var objInfo) && objInfo != null;
+            bool verifyMatch = verifyDonorSha256 || WtPackCompression.IsSegmentDeltaPath(entry.RelPath);
             bool isModelOrTex = Classification.IsModelOrTextureAsset(entry.RelPath);
             bool hasWopDonor = donorPool.Sources.Any(s => s.IsWopRoot);
 
@@ -112,7 +113,7 @@ public static class Synthesizer
 
             if (preferDonorFirst)
             {
-                var (match, byContent) = donorPool.FindBestMatch(entry, targetVol, verifyDonorSha256);
+                var (match, byContent) = donorPool.FindBestMatch(entry, targetVol, verifyMatch);
                 if (match != null)
                 {
                     bool canHardlink = targetSupportsHardlinks
@@ -142,7 +143,7 @@ public static class Synthesizer
             //     with a SmallerSize .wtpack, fall back to exact-matching DonorPool rather than failing.
             if (!preferDonorFirst && (entry.Role is FileRole.ClientAsset or FileRole.OptionalDlc || hasWopDonor))
             {
-                var (match, byContent) = donorPool.FindBestMatch(entry, targetVol, verifyDonorSha256);
+                var (match, byContent) = donorPool.FindBestMatch(entry, targetVol, verifyMatch);
                 if (match != null)
                 {
                     bool canHardlink = targetSupportsHardlinks

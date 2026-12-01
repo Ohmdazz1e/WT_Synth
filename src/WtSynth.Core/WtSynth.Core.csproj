@@ -5,6 +5,8 @@
     <Nullable>enable</Nullable>
     <LangVersion>latest</LangVersion>
     <Version>1.2.0</Version>
+    <FileVersion>1.2.0.2</FileVersion>
+    <InformationalVersion>1.2.0-r2</InformationalVersion>
   </PropertyGroup>
   <ItemGroup>
     <InternalsVisibleTo Include="WtSynth.Tests" />

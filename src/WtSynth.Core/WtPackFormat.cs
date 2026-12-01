@@ -138,7 +138,7 @@ internal sealed class WtPackFooter
 ///     [8B FooterBlockLength (LE int64)]
 ///     [8B EndMagic: "WTPKEND2"]
 /// Format v3 has a distinct magic for each encryption mode, reuses the v2 encryption framing,
-/// and defines the ZstdTexture and ZstdPatch object codecs.
+/// and supports Zstd texture, patch, and segmented delta objects.
 /// Supports O(1) seek random extraction across single or split volumes without temporary extraction.
 /// </summary>
 public sealed class WtPackWriter : IDisposable
@@ -634,21 +634,10 @@ public sealed class WtPackWriter : IDisposable
             using var input = File.OpenRead(prepared.SourceFilePath);
             var ranges = WtPackCompression.FindTextures(input, ct);
             if (ranges.Length == 0) return false;
-            string path = Path.Combine(Path.GetTempPath(), "wtsynth-" + Guid.NewGuid().ToString("N"));
-            using var encoded = new FileStream(path, FileMode.CreateNew, FileAccess.ReadWrite, FileShare.None,
-                128 * 1024, FileOptions.DeleteOnClose);
+            using var encoded = CreateCandidateFile();
             WtPackCompression.EncodeTextures(input, encoded, ranges, ct);
             long candidateSize = encoded.Length + 128 + 32 * ranges.Length;
-            long baseline = prepared.StreamFromDisk ? prepared.RawSize : prepared.PayloadLength;
-            if (prepared.StreamFromDisk && prepared.Codec == ObjectCodec.Brotli && candidateSize < baseline)
-            {
-                using var counter = new PayloadLengthCounter();
-                input.Position = 0;
-                using (var brotli = new BrotliStream(counter, prepared.CompressionLevel, leaveOpen: true))
-                    CopyStreamPooled(input, brotli, 1024 * 1024, ct);
-                baseline = counter.Length;
-            }
-            if (candidateSize >= baseline) return false;
+            if (candidateSize >= IndependentSize(input, prepared, candidateSize, ct)) return false;
             CheckSource(input, prepared, ct);
             encoded.Position = 0;
             AddOptimized(prepared, ObjectCodec.ZstdTexture, ranges, null,
@@ -656,15 +645,51 @@ public sealed class WtPackWriter : IDisposable
             return true;
         }
 
-        if (!WtPackCompression.IsPatch(relPath) || !WtPackCompression.CanEncodePatch(prepared.RawSize)
+        if (!WtPackCompression.CanEncodeDelta(relPath, prepared.RawSize)
             || findBase?.Invoke(relPath) is not { } basis) return false;
         using var target = File.OpenRead(prepared.SourceFilePath);
+        long metadataSize = 256L + basis.Base.RelPath.Length * 4L;
+        if (WtPackCompression.IsSegmentDeltaPath(relPath))
+        {
+            long upperBound = (long)((prepared.StreamFromDisk ? prepared.RawSize : prepared.PayloadLength) * 0.85)
+                - metadataSize;
+            if (upperBound <= 0) return false;
+            using var encoded = CreateCandidateFile();
+            if (!WtPackCompression.EncodeSegments(target, encoded, basis.Base, basis.Path, upperBound, ct)) return false;
+            long candidateSize = encoded.Length + metadataSize;
+            if (candidateSize >= IndependentSize(target, prepared, candidateSize, ct) * 0.85) return false;
+            CheckSource(target, prepared, ct);
+            encoded.Position = 0;
+            AddOptimized(prepared, ObjectCodec.ZstdSegmentDelta, null, basis.Base,
+                dst => CopyStreamPooled(encoded, dst, 128 * 1024, ct));
+            return true;
+        }
+
         var patch = WtPackCompression.EncodePatch(target, basis.Base, basis.Path, ct);
-        if (patch is not { } delta || delta.Payload.Length + 256L + basis.Base.RelPath.Length * 4L
+        if (patch is not { } delta || delta.Payload.Length + metadataSize
             + 32L * delta.Ranges.Length >= prepared.PayloadLength * 0.85) return false;
         CheckSource(target, prepared, ct);
         AddOptimized(prepared, ObjectCodec.ZstdPatch, delta.Ranges, basis.Base, dst => dst.Write(delta.Payload));
         return true;
+    }
+
+    private FileStream CreateCandidateFile()
+    {
+        string path = Path.Combine(Path.GetDirectoryName(PrimaryOutputPath)!, $".wtsynth-{Guid.NewGuid():N}.tmp");
+        return new FileStream(path, FileMode.CreateNew, FileAccess.ReadWrite, FileShare.None,
+            128 * 1024, FileOptions.DeleteOnClose);
+    }
+
+    private static long IndependentSize(FileStream input, PreparedPackObject prepared, long candidateSize,
+        CancellationToken ct)
+    {
+        if (!prepared.StreamFromDisk) return prepared.PayloadLength;
+        if (prepared.Codec != ObjectCodec.Brotli || candidateSize >= prepared.RawSize) return prepared.RawSize;
+        using var counter = new PayloadLengthCounter();
+        input.Position = 0;
+        using (var brotli = new BrotliStream(counter, prepared.CompressionLevel, leaveOpen: true))
+            CopyStreamPooled(input, brotli, 1024 * 1024, ct);
+        return counter.Length;
     }
 
     private static void CheckSource(FileStream input, PreparedPackObject prepared, CancellationToken ct)
@@ -676,7 +701,7 @@ public sealed class WtPackWriter : IDisposable
             throw new IOException($"Source file changed since the recipe was built: {prepared.SourceFilePath}");
     }
 
-    private void AddOptimized(PreparedPackObject prepared, ObjectCodec codec, PackByteRange[] ranges,
+    private void AddOptimized(PreparedPackObject prepared, ObjectCodec codec, PackByteRange[]? ranges,
         PackDeltaBase? basis, Action<Stream> write)
     {
         long offset = _stream.Position;

@@ -103,7 +103,8 @@ public static class Packager
                     bool allPoolsHaveExact = true;
                     foreach (var pool in referenceOnlinePools)
                     {
-                        var (match, _) = pool.FindBestMatch(entry, targetVolumeRoot: null, verifyFullSha256: false);
+                        var (match, _) = pool.FindBestMatch(entry, targetVolumeRoot: null,
+                            verifyFullSha256: WtPackCompression.IsSegmentDeltaPath(entry.RelPath));
                         if (match == null)
                         {
                             allPoolsHaveExact = false;
@@ -164,7 +165,7 @@ public static class Packager
         bool allowDelta = reuseMode == ReuseMode.SmallerSizeAllMatching && pools.Length > 0;
         bool useV3 = compressionLevel != CompressionLevel.NoCompression && packInputs.Any(item =>
             WtPackCompression.IsMap(item.SampleRelPath) ||
-            (allowDelta && WtPackCompression.IsPatch(item.SampleRelPath) && WtPackCompression.CanEncodePatch(item.Size)));
+            (allowDelta && WtPackCompression.CanEncodeDelta(item.SampleRelPath, item.Size)));
 
         await Task.Run(async () =>
         {

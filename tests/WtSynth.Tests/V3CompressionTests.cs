@@ -177,6 +177,92 @@ internal static partial class Program
         Check(Entry(shared, recipe, PatchPath).DeltaBase == null, "Each reference pool must provide the same exact base");
     }
 
+    private static async Task V3SegmentedUiAndSound(string root)
+    {
+        const string ui = "client/ui/test.vromfs.bin";
+        const string sound = "client/sound/test.bank";
+        const string unrelated = "client/sound/unrelated.bank";
+        string old = At(root, "old");
+        string target = At(root, "new");
+        string online = At(root, "online");
+        Put(old, "data/active-save.txt", "default");
+        var random = new Random(213);
+        byte[] baseUi = new byte[33 * 1024 * 1024 + 17];
+        random.NextBytes(baseUi);
+        byte[] targetUi = (byte[])baseUi.Clone();
+        Array.Copy(baseUi, 8 * 1024 * 1024, targetUi, 8 * 1024 * 1024 + 4096, 8 * 1024 * 1024 + 200_000);
+        random.NextBytes(targetUi.AsSpan(16 * 1024 * 1024 - 80_000, 160_000));
+        PutBytes(old, ui, baseUi);
+        PutBytes(online, ui["client/".Length..], baseUi);
+        PutBytes(target, ui, targetUi);
+        Check(Hashing.ComputeQuickHash(At(old, ui)) == Hashing.ComputeQuickHash(At(target, ui)),
+            "Fixture changes bytes outside the sampled regions");
+        byte[] soundBytes = new byte[220_123];
+        random.NextBytes(soundBytes);
+        PutBytes(old, sound, soundBytes);
+        PutBytes(online, sound["client/".Length..], soundBytes);
+        random.NextBytes(soundBytes.AsSpan(17, 313));
+        PutBytes(target, sound, soundBytes);
+        random.NextBytes(soundBytes);
+        PutBytes(online, unrelated["client/".Length..], soundBytes);
+        random.NextBytes(soundBytes);
+        PutBytes(target, unrelated, soundBytes);
+
+        var pool = new DonorPool();
+        await pool.AddDonorDirectoryAsync(online);
+        var recipe = await RecipeSerializer.IngestOfflineDirectoryAsync(target, "V2");
+        var result = await Packager.BuildPackageAsync([(recipe, target)], [pool], At(root, "online.wtpack"),
+            password: "fixture", maxVolumeBytes: 128 * 1024);
+        Check(result.VolumeCount > 1, "New codec works across encrypted split volumes");
+        using (var pack = WtPackReader.Open(result.OutputPath, "fixture"))
+        {
+            Check(Entry(pack, recipe, ui).Codec == ObjectCodec.ZstdSegmentDelta, "UI uses the multi-frame delta");
+            Check(Entry(pack, recipe, sound).Codec == ObjectCodec.ZstdSegmentDelta, "Sound uses a single-frame delta");
+            Check(Entry(pack, recipe, unrelated).DeltaBase == null, "Incompressible changes remain standalone");
+            string output = At(root, "output");
+            var missing = Synthesizer.BuildPlan(recipe, new DonorPool(), pack, output);
+            Check(missing.MissingCount == 2, "Both base dependencies are visible before installation");
+            var plan = Synthesizer.BuildPlan(recipe, pool, pack, output);
+            baseUi[^1] ^= 1;
+            PutBytes(online, ui["client/".Length..], baseUi);
+            await Throws<InvalidDataException>(() => Synthesizer.ExecuteAsync(plan, pack));
+            Check(!File.Exists(At(output, ui)) && !File.Exists(At(output, sound)), "Changed base prevents all game writes");
+            baseUi[^1] ^= 1;
+            PutBytes(online, ui["client/".Length..], baseUi);
+            await Synthesizer.ExecuteAsync(plan, pack, verifyExtractedSha256: false);
+            CheckFiles(output, recipe);
+        }
+
+        var compatible = await Packager.BuildPackageAsync([(recipe, target)], [pool], At(root, "compatible.wtpack"),
+            ReuseMode.BetterCompatibilityModelsOnly);
+        using (var pack = WtPackReader.Open(compatible.OutputPath))
+            Check(Entry(pack, recipe, ui).DeltaBase == null && Entry(pack, recipe, sound).DeltaBase == null,
+                "High compatibility still ships independent UI and audio");
+
+        string oldUiHash = Hashing.ComputeSha256(At(old, ui));
+        string oldSoundHash = Hashing.ComputeSha256(At(old, sound));
+        var migration = await WopDeltaEngine.BuildDeltaPackageAsync(old, target, At(root, "migration.wtpack"));
+        using (var pack = WtPackReader.Open(migration.OutputPath))
+        {
+            Check(Entry(pack, recipe, ui).Codec == ObjectCodec.ZstdSegmentDelta, "Migration can use a local old WOP UI");
+            var plan = WopDeltaEngine.BuildMigrationPlan(pack, new DonorPool(), old, old);
+            Check(plan.MissingCount == 0, "Both files resolve to the local old WOP at migration time");
+            var applied = await WopDeltaEngine.ApplyMigrationAsync(plan, pack);
+            Check(applied.RestorePointId != null, "In-place application stores a restore point");
+            CheckFiles(old, recipe);
+        }
+        File.Delete(migration.OutputPath);
+        await RestorePoints.RollbackAsync(old);
+        Check(Hashing.ComputeSha256(At(old, ui)) == oldUiHash && Hashing.ComputeSha256(At(old, sound)) == oldSoundHash,
+            "Rollback restores both bases independently of the delta package");
+
+        static void CheckFiles(string dir, RecipeDocument recipe)
+        {
+            foreach (var entry in recipe.Files)
+                Check(Hashing.ComputeSha256(At(dir, entry.RelPath)) == entry.Sha256, $"{entry.RelPath} restored byte for byte");
+        }
+    }
+
     private static async Task InterruptV3Migration(string source, string package, string phase, string signal)
     {
         var start = new ProcessStartInfo(Environment.ProcessPath!) { UseShellExecute = false, CreateNoWindow = true };

@@ -75,7 +75,10 @@ public partial class MainWindow : Window
         BackupCenter.RunOperation = RunBackupOperationAsync;
         BackupCenter.InstanceChanged = InvalidateVerifyResultsForTarget;
         MainTabs.Tag = _recipes;
-        AboutVersionText.Text = $"V{typeof(MainWindow).Assembly.GetName().Version?.ToString(3)}";
+        var assembly = typeof(MainWindow).Assembly;
+        string version = assembly.GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion.Split('+')[0]
+            ?? assembly.GetName().Version?.ToString(3) ?? "";
+        AboutVersionText.Text = $"V{version}";
         Title = $"{Title} · {AboutVersionText.Text}";
         AboutRuntimeText.Text = $"{RuntimeInformation.FrameworkDescription} (WPF · {RuntimeInformation.ProcessArchitecture}) · 纯 C# 零第三方依赖";
         DonorListBox.ItemsSource = _donors;

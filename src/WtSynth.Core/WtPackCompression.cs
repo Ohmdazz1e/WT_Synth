@@ -1,5 +1,6 @@
 using System.Buffers;
 using System.Buffers.Binary;
+using System.Numerics;
 using System.Security.Cryptography;
 using ZstdSharp;
 using ZstdSharp.Unsafe;
@@ -15,6 +16,12 @@ internal static class WtPackCompression
     private const int MaxRanges = 256;
     private const int PatchWindowLog = 26;
     private const int TextureWindowLog = 23;
+    // Part of the ZstdSegmentDelta format. Each frame covers 16 MiB of target bytes
+    // and may reference up to 16 MiB before and after that span in the base.
+    private const int SegmentBytes = 16 * MiB;
+    private const int SegmentHaloBytes = 16 * MiB;
+    private const int MaxFrameBytes = SegmentBytes + MiB;
+    private const int SegmentWindowLog = 26;
     private const int RegionBytes = 256 * 1024;
     private const int OffsetBucketBytes = 4096;
     private static ReadOnlySpan<byte> Anchor => [0x81, 0x9a];
@@ -22,9 +29,13 @@ internal static class WtPackCompression
     internal static bool IsMap(string path) => path.StartsWith("client/levels/", StringComparison.OrdinalIgnoreCase)
         && path.EndsWith(".bin", StringComparison.OrdinalIgnoreCase);
 
-    internal static bool IsPatch(string path) => path.StartsWith("client/patch/", StringComparison.OrdinalIgnoreCase);
+    private static bool IsPatch(string path) => path.StartsWith("client/patch/", StringComparison.OrdinalIgnoreCase);
 
-    internal static bool CanEncodePatch(long size) => size is >= 16 and <= MaxPatchBytes;
+    internal static bool IsSegmentDeltaPath(string path) => path.StartsWith("client/ui/", StringComparison.OrdinalIgnoreCase)
+        || path.StartsWith("client/sound/", StringComparison.OrdinalIgnoreCase);
+
+    internal static bool CanEncodeDelta(string path, long size) =>
+        size >= 16 && (IsSegmentDeltaPath(path) || (IsPatch(path) && size <= MaxPatchBytes));
 
     internal static string? DonorPath(string root, string relPath, bool wop)
     {
@@ -40,8 +51,9 @@ internal static class WtPackCompression
     internal static (PackDeltaBase Base, string Path)? FindCommonBase(string targetPath,
         IEnumerable<IReadOnlyList<DonorSourceInfo>> pools, CancellationToken ct)
     {
-        if (!IsPatch(targetPath)) return null;
-        string[] hints = [targetPath, "client/" + targetPath["client/patch/".Length..]];
+        string[] hints = IsPatch(targetPath)
+            ? [targetPath, "client/" + targetPath["client/patch/".Length..]]
+            : [targetPath];
         foreach (string hint in hints)
         {
             (PackDeltaBase Base, string Path)? common = null;
@@ -203,7 +215,7 @@ internal static class WtPackCompression
     internal static (byte[] Payload, PackByteRange[] Ranges)? EncodePatch(FileStream target, PackDeltaBase required,
         string path, CancellationToken ct)
     {
-        if (!CanEncodePatch(target.Length)) return null;
+        if (target.Length is < 16 or > MaxPatchBytes) return null;
         using var donor = File.OpenRead(path);
         if (!Matches(donor, required, ct)) return null;
         byte[] data = new byte[(int)target.Length];
@@ -217,6 +229,85 @@ internal static class WtPackCompression
         encoder.RefPrefix(prefix);
         byte[] payload = encoder.Wrap(data).ToArray();
         return (payload, ranges);
+    }
+
+    internal static bool EncodeSegments(FileStream target, Stream destination, PackDeltaBase required, string path,
+        long maximumBytes, CancellationToken ct)
+    {
+        FileStream? baseFile;
+        try { baseFile = File.OpenRead(path); }
+        catch (IOException) { return false; }
+        catch (UnauthorizedAccessException) { return false; }
+        using var donor = baseFile;
+        if (!Matches(donor, required, ct)) return false;
+
+        int capacity = (int)Math.Min(SegmentBytes, target.Length);
+        byte[] data = new byte[capacity];
+        byte[] frame = new byte[Math.Min(MaxFrameBytes, capacity + MiB)];
+        byte[]? prefix = null;
+        Span<byte> header = stackalloc byte[sizeof(int)];
+        using var encoder = new Compressor(9);
+        encoder.SetParameter(ZSTD_cParameter.ZSTD_c_enableLongDistanceMatching, 1);
+        for (long offset = 0; offset < target.Length;)
+        {
+            ct.ThrowIfCancellationRequested();
+            int count = (int)Math.Min(data.Length, target.Length - offset);
+            target.ReadExactly(data.AsSpan(0, count));
+            prefix = ReadSegmentPrefix(donor, offset, count, prefix);
+            int window = Math.Max(20, BitOperations.Log2((uint)(count + (prefix?.Length ?? 0) - 1)) + 1);
+            encoder.SetParameter(ZSTD_cParameter.ZSTD_c_windowLog, window);
+            encoder.RefPrefix(prefix);
+            int length = encoder.Wrap(data.AsSpan(0, count), frame);
+            if (length + header.Length > maximumBytes - destination.Length) return false;
+            BinaryPrimitives.WriteInt32LittleEndian(header, length);
+            destination.Write(header);
+            destination.Write(frame.AsSpan(0, length));
+            offset += count;
+        }
+        return true;
+    }
+
+    private static byte[]? ReadSegmentPrefix(FileStream donor, long offset, int count, byte[]? buffer)
+    {
+        long start = Math.Max(0, offset - SegmentHaloBytes);
+        if (start >= donor.Length) return null;
+        long end = offset + count;
+        end += Math.Clamp(donor.Length - end, 0, SegmentHaloBytes);
+        int length = (int)(Math.Min(donor.Length, end) - start);
+        if (buffer?.Length != length) buffer = new byte[length];
+        donor.Position = start;
+        donor.ReadExactly(buffer);
+        return buffer;
+    }
+
+    private static void DecodeSegments(PackedObjectEntry item, Stream payload, Stream output, FileStream donor,
+        CancellationToken ct)
+    {
+        int capacity = (int)Math.Min(SegmentBytes, item.RawSize);
+        byte[] data = new byte[capacity];
+        byte[] frame = new byte[Math.Min(MaxFrameBytes, capacity + MiB)];
+        byte[]? prefix = null;
+        Span<byte> header = stackalloc byte[sizeof(int)];
+        using var decoder = new Decompressor();
+        decoder.SetParameter(ZSTD_dParameter.ZSTD_d_windowLogMax, SegmentWindowLog);
+        for (long offset = 0; offset < item.RawSize;)
+        {
+            ct.ThrowIfCancellationRequested();
+            int count = (int)Math.Min(data.Length, item.RawSize - offset);
+            payload.ReadExactly(header);
+            int length = BinaryPrimitives.ReadInt32LittleEndian(header);
+            if (length <= 0 || length > count + MiB)
+                throw new InvalidDataException($"Invalid Zstandard segment size in object {item.Sha256}.");
+            payload.ReadExactly(frame.AsSpan(0, length));
+            prefix = ReadSegmentPrefix(donor, offset, count, prefix);
+            decoder.RefPrefix(prefix);
+            if (decoder.Unwrap(frame.AsSpan(0, length), data.AsSpan(0, count)) != count)
+                throw new InvalidDataException($"Invalid decoded segment size in object {item.Sha256}.");
+            output.Write(data.AsSpan(0, count));
+            offset += count;
+        }
+        if (payload.ReadByte() != -1)
+            throw new InvalidDataException($"Unexpected bytes after the final segment in object {item.Sha256}.");
     }
 
     private static PackByteRange[] SelectRanges(byte[] target, FileStream donor, CancellationToken ct)
@@ -318,13 +409,23 @@ internal static class WtPackCompression
     internal static void Validate(PackedObjectEntry item)
     {
         bool patch = item.Codec == ObjectCodec.ZstdPatch;
-        if (item.RawSize <= 0 || item.CompressedSize <= 0 || item.Ranges is not { Length: > 0 and <= MaxRanges }
-            || !IsHash(item.Sha256) || patch != (item.DeltaBase != null))
+        bool segmented = item.Codec == ObjectCodec.ZstdSegmentDelta;
+        if (item.RawSize <= 0 || item.CompressedSize <= 0 || !IsHash(item.Sha256)
+            || (patch || segmented) != (item.DeltaBase != null))
             throw new InvalidDataException($"Invalid metadata for object {item.Sha256}.");
-        if (item.DeltaBase is { } basis && (item.RawSize > MaxPatchBytes || item.CompressedSize > MaxPatchBytes + MiB
-            || basis.Size <= 0 || !IsHash(basis.Sha256)
-            || !InstancePaths.ValidateRelative(basis.RelPath).StartsWith("client/", StringComparison.OrdinalIgnoreCase)))
+        if (item.DeltaBase is { } basis && (basis.Size <= 0 || !IsHash(basis.Sha256)
+            || !InstancePaths.ValidateRelative(basis.RelPath).StartsWith("client/", StringComparison.OrdinalIgnoreCase)
+            || (patch && (item.RawSize > MaxPatchBytes || item.CompressedSize > MaxPatchBytes + MiB))
+            || (segmented && !IsSegmentDeltaPath(basis.RelPath))))
             throw new InvalidDataException($"Invalid base for object {item.Sha256}.");
+        if (segmented)
+        {
+            if (item.Ranges != null)
+                throw new InvalidDataException($"Unexpected range metadata for segmented object {item.Sha256}.");
+            return;
+        }
+        if (item.Ranges is not { Length: > 0 and <= MaxRanges })
+            throw new InvalidDataException($"Missing or excessive range metadata for object {item.Sha256}.");
         long limit = item.DeltaBase?.Size ?? item.RawSize;
         long previousEnd = 0;
         long total = 0;
@@ -350,6 +451,12 @@ internal static class WtPackCompression
             using var donor = File.OpenRead(basePath);
             if (!Matches(donor, basis, ct))
                 throw new InvalidDataException($"Delta base changed: {basis.RelPath} ({basis.Sha256}).");
+
+            if (item.Codec == ObjectCodec.ZstdSegmentDelta)
+            {
+                DecodeSegments(item, payload, output, donor, ct);
+                return;
+            }
 
             byte[] prefix = ReadPrefix(donor, item.Ranges!, ct);
             using var decoder = new Decompressor();

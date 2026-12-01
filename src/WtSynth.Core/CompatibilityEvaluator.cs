@@ -586,7 +586,8 @@ public static class CompatibilityEvaluator
                 bool clientMatched = false;
                 if (allowDonor && donorPool!.Sources.Count > 0)
                 {
-                    var (match, _) = donorPool.FindBestMatch(entry, targetVolumeRoot: null, verifyFullSha256: false);
+                    var (match, _) = donorPool.FindBestMatch(entry, targetVolumeRoot: null,
+                        verifyFullSha256: WtPackCompression.IsSegmentDeltaPath(entry.RelPath));
                     clientMatched = match != null;
                 }
 

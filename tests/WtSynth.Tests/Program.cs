@@ -50,6 +50,7 @@ internal static partial class Program
             (nameof(InsufficientSpace), InsufficientSpace),
             (nameof(V3MigrationAndRecovery), V3MigrationAndRecovery),
             (nameof(V3OnlinePackage), V3OnlinePackage),
+            (nameof(V3SegmentedUiAndSound), V3SegmentedUiAndSound),
             (nameof(IgnoreBackupStorage), IgnoreBackupStorage)
         ];
         int failed = 0;

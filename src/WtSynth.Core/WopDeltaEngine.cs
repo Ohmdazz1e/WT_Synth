@@ -352,8 +352,7 @@ public static class WopDeltaEngine
                     return dstPackReader.TryGetObjectInfo(item.Entry.Sha256, out var obj) && obj!.RequiresV3;
                 return compressionLevel != CompressionLevel.NoCompression &&
                     (WtPackCompression.IsMap(item.Entry.RelPath) ||
-                        (sourceOnDisk && WtPackCompression.IsPatch(item.Entry.RelPath) &&
-                            WtPackCompression.CanEncodePatch(item.Entry.Size)));
+                        (sourceOnDisk && WtPackCompression.CanEncodeDelta(item.Entry.RelPath, item.Entry.Size)));
             });
 
             long totalRaw = ordered.Sum(x => x.Entry.Size);
@@ -642,11 +641,13 @@ public static class WopDeltaEngine
                 effectiveIncludeInfantry = false;
             }
 
-            // 2. If in-place and target path ALREADY matches size + quickHash, keep untouched!
+            bool verifyMatch = WtPackCompression.IsSegmentDeltaPath(entry.RelPath);
+            // 2. Keep already matching files. UI and audio can differ outside the quick-hash samples.
             if (inPlace && File.Exists(destPath))
             {
                 var fi = new FileInfo(destPath);
-                if (fi.Length == entry.Size && Hashing.ComputeQuickHash(destPath, fi.Length).Equals(entry.QuickHash, StringComparison.OrdinalIgnoreCase))
+                if (fi.Length == entry.Size && Hashing.ComputeQuickHash(destPath, fi.Length).Equals(entry.QuickHash, StringComparison.OrdinalIgnoreCase)
+                    && (!verifyMatch || Hashing.ComputeSha256(destPath).Equals(entry.Sha256, StringComparison.OrdinalIgnoreCase)))
                 {
                     plan.FileItems.Add(new PlanItem { Entry = entry, Action = PlanAction.KeepExistingUserInit });
                     continue;
@@ -654,7 +655,7 @@ public static class WopDeltaEngine
             }
 
             // 3. Try DonorPool (includes currentWopDir + any optional online WT donors!)
-            var (match, byContent) = donorPool.FindBestMatch(entry, targetVol, verifyFullSha256: false);
+            var (match, byContent) = donorPool.FindBestMatch(entry, targetVol, verifyFullSha256: verifyMatch);
             if (match != null)
             {
                 // Avoid self-hardlinking a file onto itself in-place
