@@ -61,9 +61,11 @@ jobs:
         shell: pwsh
         run: |
           & artifacts/cli/wt-synth.exe --help | Out-Null
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           New-Item -ItemType Directory -Path artifacts/release -Force | Out-Null
           Copy-Item artifacts/gui/WtSynth.exe artifacts/release/WtSynth.exe -Force
           Copy-Item artifacts/cli/wt-synth.exe artifacts/release/wt-synth.exe -Force
+          Copy-Item THIRD-PARTY-NOTICES.txt artifacts/release/THIRD-PARTY-NOTICES.txt -Force
           $lines = @(
             "# WtSynth Release SHA-256 Checksums"
             foreach ($name in @("WtSynth.exe", "wt-synth.exe")) {
@@ -83,4 +85,5 @@ jobs:
             artifacts/release/WtSynth.exe
             artifacts/release/wt-synth.exe
             artifacts/release/SHA256SUMS.txt
+            artifacts/release/THIRD-PARTY-NOTICES.txt
           if-no-files-found: error

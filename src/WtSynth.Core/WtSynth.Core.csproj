@@ -4,10 +4,11 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
     <LangVersion>latest</LangVersion>
-    <Version>1.1.0</Version>
+    <Version>1.2.0</Version>
   </PropertyGroup>
   <ItemGroup>
     <InternalsVisibleTo Include="WtSynth.Tests" />
     <PackageReference Include="ZstdSharp.Port" Version="0.9.1" />
+    <EmbeddedResource Include="../../THIRD-PARTY-NOTICES.txt" />
   </ItemGroup>
 </Project>
