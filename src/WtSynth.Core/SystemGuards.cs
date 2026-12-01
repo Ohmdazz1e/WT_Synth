@@ -9,6 +9,32 @@ namespace WtSynth.Core;
 /// </summary>
 public static class SystemGuards
 {
+    [StructLayout(LayoutKind.Sequential)]
+    private struct HandleFileInformation
+    {
+        public uint Attributes;
+        public System.Runtime.InteropServices.ComTypes.FILETIME CreationTime;
+        public System.Runtime.InteropServices.ComTypes.FILETIME AccessTime;
+        public System.Runtime.InteropServices.ComTypes.FILETIME WriteTime;
+        public uint VolumeSerialNumber;
+        public uint SizeHigh;
+        public uint SizeLow;
+        public uint NumberOfLinks;
+        public uint IndexHigh;
+        public uint IndexLow;
+    }
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern bool GetFileInformationByHandle(
+        Microsoft.Win32.SafeHandles.SafeFileHandle handle, out HandleFileInformation information);
+
+    internal static bool HasSingleHardLink(string path)
+    {
+        if (!OperatingSystem.IsWindows()) return false;
+        using var handle = File.OpenHandle(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+        return GetFileInformationByHandle(handle, out var info) && info.NumberOfLinks == 1;
+    }
+
     private const uint PROCESS_QUERY_LIMITED_INFORMATION = 0x1000;
 
     [DllImport("kernel32.dll", SetLastError = true)]

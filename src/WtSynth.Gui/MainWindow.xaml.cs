@@ -72,6 +72,8 @@ public partial class MainWindow : Window
     public MainWindow()
     {
         InitializeComponent();
+        BackupCenter.RunOperation = RunBackupOperationAsync;
+        BackupCenter.InstanceChanged = InvalidateVerifyResultsForTarget;
         MainTabs.Tag = _recipes;
         AboutVersionText.Text = $"V{typeof(MainWindow).Assembly.GetName().Version?.ToString(3)}";
         Title = $"{Title} · {AboutVersionText.Text}";
@@ -1033,7 +1035,7 @@ public partial class MainWindow : Window
 
         var lines = new List<string>();
         if (!string.IsNullOrEmpty(res.BackupDirectory))
-            lines.Add($"存档已自动备份至：{Path.GetFileName(res.BackupDirectory)}");
+            lines.Add($"资产已自动备份至：{res.BackupDirectory}");
 
         if (res.TemplateResult != null)
         {
@@ -1403,7 +1405,8 @@ public partial class MainWindow : Window
                     verifyExtractedSha256: verifySha,
                     saveTemplateAssembly: Assembly.GetExecutingAssembly(),
                     progress: progress,
-                    ct: ct);
+                    ct: ct,
+                    createRestorePoint: SynthRestorePointCheck.IsChecked == true);
 
                 Log($"更迭完成！耗时 {mRes.ElapsedSeconds}s | 当前版本: {mRes.TargetWopVersion} | 保留未变 {mRes.KeptUnchangedCount} | 硬链接 {mRes.HardlinkedCount} | 写入 {mRes.ExtractedCount} | 清理旧文件 {mRes.DeletedCount}" +
                     (mRes.CarriedOverExtraCount > 0 ? $" | 携带额外文件 {mRes.CarriedOverExtraCount}" : ""));
@@ -1413,9 +1416,9 @@ public partial class MainWindow : Window
                     Log(mSaveNote.Trim());
 
                 PrepareVerification(mRes.TargetDirectory, deltaReader.GetEmbeddedRecipes().FirstOrDefault());
-                MessageBox.Show(
+                await ShowRecoveryCompletionAsync(mRes.TargetDirectory, mRes.RestorePointId,
                     $"WOP 版本更迭完成！（耗时 {mRes.ElapsedSeconds} 秒）\n\n模式：{mModeStr}\n当前版本：{mRes.TargetWopVersion}\n目标目录：{mRes.TargetDirectory}\n更新写入：{mRes.ExtractedCount} 个 | 清理旧文件：{mRes.DeletedCount} 个{mSaveNote}",
-                    "升级/降级成功", MessageBoxButton.OK, MessageBoxImage.Information);
+                    "升级/降级成功");
                 return;
             }
 
@@ -1489,38 +1492,28 @@ public partial class MainWindow : Window
 
             Log($"开始执行{(onlyPaths != null ? "精准修复" : "无损合成/复写")} [{modeName}] -> {targetDir}");
             InvalidateVerifyResultsForTarget(plan.TargetDirectory);
+            string? fallbackWop = donors.FirstOrDefault(d => Directory.Exists(Path.Combine(d, "Save")));
+            var synthSaveOptions = onlyPaths == null ? BuildSynthSaveOptions(fallbackWop) : null;
             var res = await Synthesizer.ExecuteAsync(
                 plan,
                 provider,
                 verifyExtractedSha256: verifySha,
                 maxParallelism: maxParallel,
                 progress: progress,
-                ct: ct);
+                ct: ct,
+                createRestorePoint: SynthRestorePointCheck.IsChecked == true,
+                saveOptions: synthSaveOptions,
+                saveSource: fallbackWop,
+                saveTemplateAssembly: Assembly.GetExecutingAssembly());
             Log($"完成！耗时 {res.ElapsedSeconds}s | 硬链接 {res.HardlinkedCount} | 复制 {res.CopiedCount} | 解压 {res.ExtractedCount} | 跳过可选 {res.SkippedOptionalCount}");
 
-            string saveNote = "";
-            if (onlyPaths == null)
-            {
-                string? fallbackWop = donors.FirstOrDefault(d => Directory.Exists(Path.Combine(d, "Save")));
-                var saveOpts = BuildSynthSaveOptions(fallbackWop);
-                if (saveOpts.Mode != SaveInheritanceMode.None)
-                {
-                    var saveRes = await Task.Run(() => SaveInheritanceManager.ApplySaveInheritance(
-                        fallbackWop,
-                        res.TargetDirectory,
-                        saveOpts,
-                        resourceAssembly: Assembly.GetExecutingAssembly(),
-                        ct: ct), ct);
-                    saveNote = FormatSaveInheritanceSummary(saveRes);
-                    if (!string.IsNullOrEmpty(saveNote))
-                        Log(saveNote.Trim());
-                }
-            }
+            string saveNote = FormatSaveInheritanceSummary(res.SaveResult);
+            if (!string.IsNullOrEmpty(saveNote)) Log(saveNote.Trim());
 
             PrepareVerification(res.TargetDirectory, recipe);
-            MessageBox.Show(
+            await ShowRecoveryCompletionAsync(res.TargetDirectory, res.RestorePointId,
                 $"{(onlyPaths != null ? "精准修复" : "合成/复写")}完成！（耗时 {res.ElapsedSeconds} 秒）\n\n目标版本：{res.WopVersion}\n策略：{modeName}\n输出目录：{res.TargetDirectory}\n硬链接复用：{res.HardlinkedCount} 个\n补丁包释放：{res.ExtractedCount} 个{saveNote}",
-                "成功", MessageBoxButton.OK, MessageBoxImage.Information);
+                "成功");
         }
         catch (OperationCanceledException)
         {
@@ -2661,7 +2654,8 @@ public partial class MainWindow : Window
                 verifyExtractedSha256: verifySha,
                 saveTemplateAssembly: Assembly.GetExecutingAssembly(),
                 progress: progress,
-                ct: ct);
+                ct: ct,
+                createRestorePoint: MigrateRestorePointCheck.IsChecked == true);
 
             Log($"版本更迭完成！耗时 {res.ElapsedSeconds}s | 当前版本: {res.TargetWopVersion} | 写入 {res.ExtractedCount} | 硬链接 {res.HardlinkedCount} | 清理旧文件 {res.DeletedCount}" +
                 (res.CarriedOverExtraCount > 0 ? $" | 携带保留文件 {res.CarriedOverExtraCount}" : ""));
@@ -2672,11 +2666,11 @@ public partial class MainWindow : Window
 
             PrepareVerification(res.TargetDirectory, deltaPack.GetEmbeddedRecipes().FirstOrDefault());
 
-            MessageBox.Show(
+            await ShowRecoveryCompletionAsync(res.TargetDirectory, res.RestorePointId,
                 $"WOP 版本更迭完成！（耗时 {res.ElapsedSeconds} 秒）\n\n目标目录：{res.TargetDirectory}\n当前版本：{res.TargetWopVersion}\n更新写入：{res.ExtractedCount} 个文件\n清理旧文件：{res.DeletedCount} 个" +
                 (res.CarriedOverExtraCount > 0 ? $"\n携带保留的本地/旧文件：{res.CarriedOverExtraCount} 个" : "") +
                 $"{saveSummary}\n（已自动同步目标版本 SHA 表到“完整性校验”页）",
-                "更迭成功", MessageBoxButton.OK, MessageBoxImage.Information);
+                "更迭成功");
         }
         catch (OperationCanceledException)
         {
@@ -3199,6 +3193,9 @@ public partial class MainWindow : Window
                 "synthesize" => "写入目标",
                 "delta_pack" or "pack" => "写入补丁包",
                 "verify" => "校验文件",
+                "backup_create" => "写入备份",
+                "backup_verify" => "校验归档",
+                "backup_restore" => "还原文件",
                 _ => "处理中"
             };
             ProgressLabel.Text = $"{name} · {phase}{count}{percentText}";

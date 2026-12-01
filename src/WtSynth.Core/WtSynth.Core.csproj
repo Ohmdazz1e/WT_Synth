@@ -4,6 +4,9 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
     <LangVersion>latest</LangVersion>
-    <Version>1.0.3</Version>
+    <Version>1.1.0</Version>
   </PropertyGroup>
+  <ItemGroup>
+    <InternalsVisibleTo Include="WtSynth.Tests" />
+  </ItemGroup>
 </Project>

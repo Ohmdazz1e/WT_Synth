@@ -30,6 +30,9 @@ jobs:
       - name: Build solution (Release)
         run: dotnet build WtSynth.sln -c Release -p:ContinuousIntegrationBuild=true -p:Deterministic=true
 
+      - name: Run automated tests
+        run: dotnet run --project tests/WtSynth.Tests/WtSynth.Tests.csproj -c Release --no-build
+
       - name: Publish single-file GUI (WtSynth.exe)
         run: >
           dotnet publish src/WtSynth.Gui/WtSynth.Gui.csproj

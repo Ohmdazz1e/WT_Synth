@@ -99,9 +99,33 @@ wt-synth diff-pack --from "D:\baseline.wtrecipe.br" --to "D:\WOP-new" --out "D:\
   --donor "F:\SteamLibrary\steamapps\common\War Thunder"
 ```
 
-## 重新编译单文件 EXE
+### 6. 用户资产备份与实例恢复点（V1.1.0+）
+在桌面端左侧导航栏进入 **备份与恢复**，可一键备份/校验/差异对比/按账号或分组还原用户资产（`Save/`、`data/active-save.txt`、`client/offline-native/Saves/`、`client/config.blk`、`Mod/` 及可选涂装/任务/回放/截图），也可管理原地迁移、覆写合成与精准修复前自动保留的实例恢复点。
 
 ```powershell
+# 创建与校验 .wtbackup 归档（默认存入 <WOP>\.wtsynth\backups\，支持 --out 存到其他盘）
+wt-synth backup-create --wop "D:\WOP" --note "升级前手动备份"
+wt-synth backup-verify --backup "D:\WOP\.wtsynth\backups\wtbackup_xxxx.wtbackup"
+
+# 仅还原指定账号（默认保留其他账号与当前活动账号，并在还原前自动创建保护性备份）
+wt-synth backup-diff --backup "D:\WOP\.wtsynth\backups\wtbackup_xxxx.wtbackup" --wop "D:\WOP" --accounts qwe123456
+wt-synth backup-restore --backup "D:\WOP\.wtsynth\backups\wtbackup_xxxx.wtbackup" --wop "D:\WOP" --accounts qwe123456
+
+# 查看、预览冲突并回退实例恢复点（若上次操作中途异常中断，可用 snapshot-recover 恢复）
+wt-synth snapshot-list --wop "D:\WOP"
+wt-synth snapshot-preview --wop "D:\WOP"
+wt-synth snapshot-rollback --wop "D:\WOP"
+wt-synth snapshot-recover --wop "D:\WOP"
+```
+
+## 运行自动化测试与重新编译单文件 EXE
+
+```powershell
+# 构建并运行零依赖回归测试套件
+dotnet build WtSynth.sln -c Release -p:ContinuousIntegrationBuild=true -p:Deterministic=true
+dotnet run --project tests\WtSynth.Tests\WtSynth.Tests.csproj -c Release --no-build
+
+# 发布单文件 GUI EXE
 dotnet publish src\WtSynth.Gui\WtSynth.Gui.csproj -c Release -r win-x64 --self-contained false -p:PublishSingleFile=true -p:_RequiresILLinkPack=false -p:DebugType=none -p:DebugSymbols=false -o dist\gui_exe
 ```
 > 若希望目标玩家机器连 .NET 8 桌面运行时都不用装，在联网环境下把 `--self-contained false` 改为 `--self-contained true` 即可产出完全自包含单文件 EXE。

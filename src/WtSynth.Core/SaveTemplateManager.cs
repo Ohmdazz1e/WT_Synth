@@ -3,6 +3,31 @@ using System.Reflection;
 
 namespace WtSynth.Core;
 
+internal sealed class SaveMutationFootprint
+{
+    internal HashSet<string> Files { get; } = new(InstancePaths.Comparer);
+    internal HashSet<string> Directories { get; } = new(InstancePaths.Comparer);
+    internal long WriteBytes { get; private set; }
+
+    internal void AddFile(string relative, long bytes)
+    {
+        Files.Add(relative);
+        WriteBytes = checked(WriteBytes + bytes);
+    }
+
+    internal void AddTree(string source, string destination, bool writes)
+    {
+        if (!Directory.Exists(source)) return;
+        Directories.Add(destination);
+        foreach (string path in InstancePaths.Tree(source, directories: true))
+        {
+            string relative = destination + "/" + InstancePaths.Relative(source, path);
+            if (Directory.Exists(path)) Directories.Add(relative);
+            else AddFile(relative, writes ? new FileInfo(path).Length : 0);
+        }
+    }
+}
+
 public enum SaveTemplateMode
 {
     None,
@@ -87,6 +112,49 @@ public static class SaveTemplateManager
         bool overwriteExisting = false,
         Assembly? resourceAssembly = null,
         string? customTemplatesDir = null)
+        => SaveInheritanceManager.WithSaveTransaction(wopTargetDir,
+            root =>
+            {
+                var footprint = new SaveMutationFootprint();
+                if (mode != SaveTemplateMode.None)
+                    PlanTemplate(footprint, root, mode, overwriteExisting, resourceAssembly, customTemplatesDir);
+                return footprint;
+            },
+            instance => InstallTemplateCore(instance.Root, mode, overwriteExisting, resourceAssembly, customTemplatesDir, instance),
+            backup: false, CancellationToken.None);
+
+    internal static void PlanTemplate(SaveMutationFootprint footprint, string root, SaveTemplateMode mode,
+        bool overwriteExisting, Assembly? resourceAssembly, string? customTemplatesDir = null)
+    {
+        string relative = $"Save/{DefaultAccountName}";
+        string account = InstancePaths.Resolve(root, relative);
+        if (Directory.Exists(account) && Directory.EnumerateFileSystemEntries(account).Any())
+        {
+            if (!overwriteExisting) return;
+            footprint.AddTree(account, relative, writes: false);
+        }
+        using var source = OpenTemplateStream(mode, resourceAssembly, customTemplatesDir)
+            ?? throw new FileNotFoundException($"Save template archive not found for mode: {mode}");
+        using var zip = new ZipArchive(source, ZipArchiveMode.Read);
+        foreach (var entry in zip.Entries)
+        {
+            string? path = TemplatePath(entry);
+            if (path == null) continue;
+            if (entry.Name.Length == 0) footprint.Directories.Add(path);
+            else footprint.AddFile(path, entry.Length);
+        }
+    }
+
+    private static string? TemplatePath(ZipArchiveEntry entry)
+    {
+        string path = entry.FullName.Replace('\\', '/').TrimEnd('/');
+        if (!path.Equals("Save", StringComparison.OrdinalIgnoreCase)
+            && !path.StartsWith("Save/", StringComparison.OrdinalIgnoreCase)) return null;
+        return InstancePaths.ValidateRelative(path);
+    }
+
+    internal static SaveInstallResult InstallTemplateCore(string wopTargetDir, SaveTemplateMode mode, bool overwriteExisting,
+        Assembly? resourceAssembly, string? customTemplatesDir, InstanceTransaction? transaction)
     {
         string targetRoot = Path.GetFullPath(wopTargetDir);
         string saveRoot = Path.Combine(targetRoot, "Save");
@@ -110,7 +178,7 @@ public static class SaveTemplateManager
                 result.SkippedBecauseExists = true;
                 return result;
             }
-            Directory.Delete(accountDir, recursive: true);
+            SaveInheritanceManager.DeleteSaveDirectory(accountDir, transaction);
         }
 
         using var zipStream = OpenTemplateStream(mode, resourceAssembly, customTemplatesDir)
@@ -121,25 +189,23 @@ public static class SaveTemplateManager
 
         foreach (var entry in archive.Entries)
         {
-            string rel = entry.FullName.Replace('\\', '/').TrimStart('/');
-            if (string.IsNullOrEmpty(rel)) continue;
-            // Security: ensure all archive entries stay strictly under Save/
-            if (!rel.StartsWith("Save/", StringComparison.OrdinalIgnoreCase)) continue;
-
-            string destPath = Path.GetFullPath(Path.Combine(targetRoot, rel.Replace('/', Path.DirectorySeparatorChar)));
-            if (!destPath.StartsWith(saveRoot, StringComparison.OrdinalIgnoreCase))
-                throw new InvalidDataException($"Unsafe save template entry path: {entry.FullName}");
-
-            if (rel.EndsWith('/'))
+            string? relative = TemplatePath(entry);
+            if (relative == null) continue;
+            string destPath = InstancePaths.Resolve(targetRoot, relative);
+            if (entry.Name.Length == 0)
             {
+                transaction?.CheckPlannedDirectory(destPath);
                 Directory.CreateDirectory(destPath);
                 continue;
             }
 
+            transaction?.CheckPlannedFile(destPath);
             Directory.CreateDirectory(Path.GetDirectoryName(destPath)!);
             using var src = entry.Open();
-            using var dst = new FileStream(destPath, FileMode.Create, FileAccess.Write, FileShare.None);
-            src.CopyTo(dst);
+            string staged = transaction?.WorkFile() ?? destPath;
+            using (var dst = new FileStream(staged, FileMode.Create, FileAccess.Write, FileShare.None))
+                src.CopyTo(dst);
+            if (transaction != null) InstancePaths.Replace(staged, destPath);
             written++;
         }
 
@@ -336,6 +402,98 @@ public static class SaveInheritanceManager
         SaveInheritanceOptions options,
         Assembly? resourceAssembly = null,
         CancellationToken ct = default)
+        => WithSaveTransaction(targetWopDir, root => PlanChanges(sourceWopOrSaveDir, root, options, resourceAssembly),
+            instance => ApplySaveInheritanceCore(sourceWopOrSaveDir, instance.Root, options, resourceAssembly, ct, instance),
+            options.BackupBeforeInPlaceUpgrade, ct);
+
+    internal static T WithSaveTransaction<T>(string target, Func<string, SaveMutationFootprint> prepare,
+        Func<InstanceTransaction, T> apply, bool backup, CancellationToken ct) => Task.Run(async () =>
+    {
+        using var instance = InstanceTransaction.Open(target, create: true);
+        SystemGuards.EnsureNoLockingProcesses(instance.Root);
+        await instance.RecoverAsync();
+        var footprint = prepare(instance.Root);
+        string? archive = backup ? (await UserBackupManager.CreateAsync(instance,
+            new BackupOptions(Trigger: BackupTrigger.PreUpgrade), null, ct)).Path : null;
+        await instance.PrepareAsync("存档操作", footprint.Files, footprint.Directories.Concat(Synthesizer.RuntimeDirectories),
+            null, footprint.WriteBytes, ct);
+        try
+        {
+            instance.StartWriting();
+            var result = apply(instance);
+            if (result is SaveInheritanceResult inheritance) inheritance.BackupDirectory = archive;
+            await instance.CommitAsync(false, ct);
+            return result;
+        }
+        catch
+        {
+            await instance.AbortAsync();
+            throw;
+        }
+    }, ct).GetAwaiter().GetResult();
+
+    internal static SaveMutationFootprint PlanChanges(string? source, string target, SaveInheritanceOptions? options, Assembly? resourceAssembly)
+    {
+        var footprint = new SaveMutationFootprint();
+        if (options == null || options.Mode == SaveInheritanceMode.None) return footprint;
+        if (options.Mode is SaveInheritanceMode.TemplateStarterEmpty or SaveInheritanceMode.TemplateFullUnlock)
+        {
+            SaveTemplateManager.PlanTemplate(footprint, target, TemplateMode(options.Mode), options.OverwriteExistingAccounts, resourceAssembly);
+            return footprint;
+        }
+
+        string? effectiveSource = options.Mode == SaveInheritanceMode.InheritFromCustomDir ? options.CustomSourcePath : source;
+        var (wop, save, account) = ResolveSaveSource(effectiveSource);
+        if (wop != null && InstancePaths.Comparer.Equals(Path.TrimEndingDirectorySeparator(wop), target)) return footprint;
+
+        if (save != null && Directory.Exists(save))
+        {
+            InstancePaths.Root(save);
+            var accounts = account != null ? new[] { account } : Directory.EnumerateDirectories(save)
+                .Where(path => options.SelectedAccounts == null || options.SelectedAccounts.Count == 0
+                    || options.SelectedAccounts.Contains(Path.GetFileName(path)));
+            foreach (string path in accounts)
+            {
+                string relative = "Save/" + Path.GetFileName(path);
+                string destination = InstancePaths.Resolve(target, relative);
+                if (Directory.Exists(destination) && Directory.EnumerateFileSystemEntries(destination).Any())
+                {
+                    if (!options.OverwriteExistingAccounts) continue;
+                    footprint.AddTree(destination, relative, writes: false);
+                }
+                footprint.AddTree(path, relative, writes: true);
+            }
+            foreach (string file in Directory.EnumerateFiles(save))
+            {
+                InstancePaths.RejectReparsePoint(file);
+                footprint.AddFile("Save/" + Path.GetFileName(file), new FileInfo(file).Length);
+            }
+        }
+        if (wop != null)
+        {
+            wop = InstancePaths.Root(wop);
+            if (options.InheritOfflineNativeSaves)
+            {
+                AddFile("data/active-save.txt");
+                footprint.AddTree(InstancePaths.Resolve(wop, "client/offline-native/Saves"), "client/offline-native/Saves", writes: true);
+            }
+            if (options.InheritClientConfigBlk) AddFile("client/config.blk");
+            if (options.InheritModDirectory) footprint.AddTree(InstancePaths.Resolve(wop, "Mod"), "Mod", writes: true);
+        }
+        return footprint;
+
+        void AddFile(string relative)
+        {
+            string path = InstancePaths.Resolve(wop!, relative);
+            if (File.Exists(path)) footprint.AddFile(relative, new FileInfo(path).Length);
+        }
+    }
+
+    private static SaveTemplateMode TemplateMode(SaveInheritanceMode mode) =>
+        mode == SaveInheritanceMode.TemplateStarterEmpty ? SaveTemplateMode.StarterEmpty : SaveTemplateMode.FullUnlock;
+
+    internal static SaveInheritanceResult ApplySaveInheritanceCore(string? sourceWopOrSaveDir, string targetWopDir,
+        SaveInheritanceOptions options, Assembly? resourceAssembly, CancellationToken ct, InstanceTransaction? transaction)
     {
         string targetRoot = Path.GetFullPath(targetWopDir).TrimEnd(Path.DirectorySeparatorChar);
         Directory.CreateDirectory(Path.Combine(targetRoot, "Save"));
@@ -352,18 +510,12 @@ public static class SaveInheritanceManager
 
         if (options.Mode is SaveInheritanceMode.TemplateStarterEmpty or SaveInheritanceMode.TemplateFullUnlock)
         {
-            if (options.BackupBeforeInPlaceUpgrade)
+            if (options.BackupBeforeInPlaceUpgrade && transaction == null)
             {
                 result.BackupDirectory = BackupSaves(targetRoot, ct);
             }
-            var tplMode = options.Mode == SaveInheritanceMode.TemplateStarterEmpty
-                ? SaveTemplateMode.StarterEmpty
-                : SaveTemplateMode.FullUnlock;
-            result.TemplateResult = SaveTemplateManager.InstallTemplate(
-                targetRoot,
-                tplMode,
-                overwriteExisting: options.OverwriteExistingAccounts,
-                resourceAssembly: resourceAssembly);
+            result.TemplateResult = SaveTemplateManager.InstallTemplateCore(targetRoot, TemplateMode(options.Mode),
+                options.OverwriteExistingAccounts, resourceAssembly, null, transaction);
             return result;
         }
 
@@ -383,7 +535,7 @@ public static class SaveInheritanceManager
         if (sameWopDir)
         {
             result.WasInPlacePreserved = true;
-            if (options.BackupBeforeInPlaceUpgrade)
+            if (options.BackupBeforeInPlaceUpgrade && transaction == null)
             {
                 result.BackupDirectory = BackupSaves(targetRoot, ct);
             }
@@ -426,10 +578,10 @@ public static class SaveInheritanceManager
                     result.SkippedExistingAccounts.Add(acc.AccountName);
                     continue;
                 }
-                DeleteDirectorySafe(dstAccDir);
+                DeleteSaveDirectory(dstAccDir, transaction);
             }
 
-            var (copiedFiles, copiedBytes) = CopyDirectoryRecursive(acc.FullPath, dstAccDir, overwrite: true, ct: ct);
+            var (copiedFiles, copiedBytes) = CopyDirectoryRecursive(acc.FullPath, dstAccDir, overwrite: true, ct: ct, transaction);
             result.InheritedAccounts.Add(acc.AccountName);
             result.FilesCopied += copiedFiles;
             result.BytesCopied += copiedBytes;
@@ -443,7 +595,7 @@ public static class SaveInheritanceManager
                 string dstFile = Path.Combine(targetSaveRoot, Path.GetFileName(topFile));
                 if (!File.Exists(dstFile))
                 {
-                    File.Copy(topFile, dstFile, overwrite: false);
+                    CopySaveFile(topFile, dstFile, transaction);
                     result.FilesCopied++;
                     result.BytesCopied += new FileInfo(topFile).Length;
                 }
@@ -459,8 +611,7 @@ public static class SaveInheritanceManager
                 string dstActive = Path.Combine(targetRoot, "data", "active-save.txt");
                 if (File.Exists(srcActive) && (!File.Exists(dstActive) || options.OverwriteExistingAccounts))
                 {
-                    Directory.CreateDirectory(Path.GetDirectoryName(dstActive)!);
-                    File.Copy(srcActive, dstActive, overwrite: true);
+                    CopySaveFile(srcActive, dstActive, transaction);
                     result.CopiedActiveSaveTxt = true;
                     result.FilesCopied++;
                     result.BytesCopied += new FileInfo(srcActive).Length;
@@ -470,7 +621,7 @@ public static class SaveInheritanceManager
                 string dstNative = Path.Combine(targetRoot, "client", "offline-native", "Saves");
                 if (Directory.Exists(srcNative))
                 {
-                    var (nf, nb) = CopyDirectoryRecursive(srcNative, dstNative, overwrite: options.OverwriteExistingAccounts, ct: ct);
+                    var (nf, nb) = CopyDirectoryRecursive(srcNative, dstNative, options.OverwriteExistingAccounts, ct, transaction);
                     result.CopiedNativeSaveFiles = nf;
                     result.FilesCopied += nf;
                     result.BytesCopied += nb;
@@ -484,10 +635,7 @@ public static class SaveInheritanceManager
                 string dstCfg = Path.Combine(targetRoot, "client", "config.blk");
                 if (File.Exists(srcCfg))
                 {
-                    Directory.CreateDirectory(Path.GetDirectoryName(dstCfg)!);
-                    if (File.Exists(dstCfg))
-                        File.SetAttributes(dstCfg, FileAttributes.Normal);
-                    File.Copy(srcCfg, dstCfg, overwrite: true);
+                    CopySaveFile(srcCfg, dstCfg, transaction);
                     result.CopiedConfigBlk = true;
                     result.FilesCopied++;
                     result.BytesCopied += new FileInfo(srcCfg).Length;
@@ -501,7 +649,7 @@ public static class SaveInheritanceManager
                 string dstMod = Path.Combine(targetRoot, "Mod");
                 if (Directory.Exists(srcMod))
                 {
-                    var (mf, mb) = CopyDirectoryRecursive(srcMod, dstMod, overwrite: options.OverwriteExistingAccounts, ct: ct);
+                    var (mf, mb) = CopyDirectoryRecursive(srcMod, dstMod, options.OverwriteExistingAccounts, ct, transaction);
                     result.CopiedModFiles = mf;
                     result.FilesCopied += mf;
                     result.BytesCopied += mb;
@@ -516,8 +664,10 @@ public static class SaveInheritanceManager
         string sourceDir,
         string destDir,
         bool overwrite,
-        CancellationToken ct)
+        CancellationToken ct,
+        InstanceTransaction? transaction = null)
     {
+        transaction?.CheckPlannedDirectory(destDir);
         Directory.CreateDirectory(destDir);
         int files = 0;
         long bytes = 0;
@@ -529,9 +679,8 @@ public static class SaveInheritanceManager
             if (File.Exists(dstFile))
             {
                 if (!overwrite) continue;
-                File.SetAttributes(dstFile, FileAttributes.Normal);
             }
-            File.Copy(file, dstFile, overwrite: true);
+            CopySaveFile(file, dstFile, transaction);
             files++;
             bytes += new FileInfo(file).Length;
         }
@@ -541,7 +690,7 @@ public static class SaveInheritanceManager
             ct.ThrowIfCancellationRequested();
             string name = Path.GetFileName(sub);
             if (name.Equals("__pycache__", StringComparison.OrdinalIgnoreCase)) continue;
-            var (sf, sb) = CopyDirectoryRecursive(sub, Path.Combine(destDir, name), overwrite, ct);
+            var (sf, sb) = CopyDirectoryRecursive(sub, Path.Combine(destDir, name), overwrite, ct, transaction);
             files += sf;
             bytes += sb;
         }
@@ -549,12 +698,33 @@ public static class SaveInheritanceManager
         return (files, bytes);
     }
 
-    private static void DeleteDirectorySafe(string dir)
+    private static void CopySaveFile(string source, string destination, InstanceTransaction? transaction)
     {
-        foreach (string f in Directory.EnumerateFiles(dir, "*", SearchOption.AllDirectories))
+        if (transaction == null)
         {
-            try { File.SetAttributes(f, FileAttributes.Normal); } catch { }
+            Directory.CreateDirectory(Path.GetDirectoryName(destination)!);
+            if (File.Exists(destination)) File.SetAttributes(destination, FileAttributes.Normal);
+            File.Copy(source, destination, overwrite: true);
+            return;
         }
-        Directory.Delete(dir, recursive: true);
+        transaction.CheckPlannedFile(destination);
+        string staged = transaction.WorkFile();
+        File.Copy(source, staged);
+        InstancePaths.Replace(staged, destination);
+    }
+
+    internal static void DeleteSaveDirectory(string dir, InstanceTransaction? transaction)
+    {
+        var paths = InstancePaths.Tree(dir, directories: true).ToArray();
+        foreach (string file in paths.Where(File.Exists))
+        {
+            transaction?.CheckPlannedFile(file);
+            InstancePaths.DeleteFile(file);
+        }
+        foreach (string directory in paths.Where(Directory.Exists).OrderByDescending(path => path.Length).Append(dir))
+        {
+            transaction?.CheckPlannedDirectory(directory);
+            Directory.Delete(directory);
+        }
     }
 }

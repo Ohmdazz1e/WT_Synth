@@ -474,6 +474,7 @@ public sealed class DonorPool
         }
         foreach (string dir in Directory.EnumerateDirectories(currentDir))
         {
+            if (InstancePaths.Comparer.Equals(Path.GetFileName(dir), InstancePaths.Storage)) continue;
             string rel = Path.GetRelativePath(onlineRoot, dir).Replace('\\', '/');
             if (!rel.Contains('/') && Classification.IgnoredClientTopDirs.Contains(rel)) continue;
             EnumerateOnlineDonor(onlineRoot, dir, output);

@@ -107,7 +107,8 @@
             <RowDefinition Height="Auto"/>
         </Grid.RowDefinitions>
 
-        <TabControl x:Name="MainTabs" Template="{StaticResource WorkspaceTemplate}" TabStripPlacement="Left">
+        <TabControl x:Name="MainTabs" Template="{StaticResource WorkspaceTemplate}" TabStripPlacement="Left"
+                    SelectionChanged="OnMainTabChanged">
             <TabControl.ItemsPanel>
                 <ItemsPanelTemplate>
                     <StackPanel/>
@@ -298,7 +299,8 @@
                                     <StackPanel TextElement.FontWeight="Normal">
                                         <WrapPanel Margin="0,0,0,6">
                                             <CheckBox x:Name="ForceCopyCheck" Content="强制复制" Margin="0,0,12,0" ToolTip="禁用硬链接"/>
-                                            <CheckBox x:Name="OverwriteConfigCheck" Content="复写已有配置"/>
+                                            <CheckBox x:Name="OverwriteConfigCheck" Content="复写已有配置" Margin="0,0,12,0"/>
+                                            <CheckBox x:Name="SynthRestorePointCheck" Content="保留操作前恢复点" IsChecked="True"/>
                                         </WrapPanel>
                                         <DockPanel Margin="0,0,0,6">
                                             <StackPanel Orientation="Horizontal" DockPanel.Dock="Left" VerticalAlignment="Center">
@@ -441,6 +443,7 @@
                             <Expander x:Name="MigrateAdvancedExpander" Header="高级选项" Margin="0,0,0,6" Foreground="#334155" FontWeight="SemiBold">
                                 <Border Background="#F8FAFC" BorderBrush="#CBD5E1" BorderThickness="1" CornerRadius="5" Padding="10,8" Margin="0,4,0,0">
                                     <StackPanel TextElement.FontWeight="Normal">
+                                        <CheckBox x:Name="MigrateRestorePointCheck" Content="原地更迭时保留恢复点" IsChecked="True" Margin="0,0,0,6"/>
                                         <DockPanel Margin="0,0,0,6">
                                             <StackPanel Orientation="Horizontal" DockPanel.Dock="Left" VerticalAlignment="Center">
                                                 <CheckBox x:Name="MigrateEnableDiffReviewCheck" Content="升级前弹出差异文件复选窗口" VerticalAlignment="Center" Margin="0,0,10,0" FontWeight="SemiBold" Foreground="#047857"
@@ -571,6 +574,10 @@
                         </DataGrid.Columns>
                     </DataGrid>
                 </Grid>
+            </TabItem>
+            <TabItem x:Name="BackupTab" Style="{StaticResource WorkspaceNavItem}" Header="备份与恢复"
+                     Tag="&#xE8F1;" ToolTip="备份与还原存档、配置与 Mod，管理操作前自动保留的实例恢复点。">
+                <local:BackupCenterView x:Name="BackupCenter"/>
             </TabItem>
             <TabItem Style="{StaticResource WorkspaceNavItem}" Header="制作补丁包" Tag="&#xE7B8;" ToolTip="从现有 WOP 目录制作在线合成包，或比较两个版本生成差分包。">
                 <TabControl x:Name="WtPackSubTabs">
@@ -1045,7 +1052,8 @@
                                     5. 三档复用与兼容策略：支持“更小体积（复用全部一致文件）”、“更好兼容性（仅复用一致的 3D 建模/贴图，同大版本跨热修高兼容）”与“绝对兼容性（全量独立打包/释放，零联机版依赖，跨任意大版本 100% 兼容）”。<LineBreak/>
                                     6. 版本兼容性评价系统：自动检测本地游戏客户端版本与目标 WOP 引擎版本的跨度（同版本 / 同大版本热修 / 跨大版本）及高清包状态，实时给出 S~D 级综合评分，支持逐文件精准实测与三档策略横向适配对比。<LineBreak/>
                                     7. 多文件系统与分卷支持：制作 .wtpack 或差分包时支持按 FAT32（≤3800 MB）/ 网盘（1900 MB）/ 自定义大小直接生成 .wtpack.001/.002... 分卷；合成、更迭、差分与校验均可直接 O(1) 随机读取分卷（含 7-Zip 原始分卷及仅存储模式的 .zip/.zip.001），全程无需合并或产生 &gt;4GB 临时文件，并在 exFAT / FAT32 上自动适配复制模式。<LineBreak/>
-                                    8. 校验与修复：支持软件内置 SHA 表与外部导入，底层预留远程 HTTP 对象仓接口以支持未来联网按需拉取。
+                                    8. 校验与修复：支持软件内置 SHA 表与外部导入，底层预留远程 HTTP 对象仓接口以支持未来联网按需拉取。<LineBreak/>
+                                    9. 备份与实例恢复点（V1.1.0）：内置「备份与恢复」页签，支持将存档、配置、Mod 及可选涂装/任务/回放/截图打包为带 SHA-256 清单的标准 .wtbackup 归档，支持差异预览、按账号/分组选择性还原与还原前自动保护性备份；原地迁移、覆写合成与精准修复支持事务性回滚、异常中断恢复与操作后可回退恢复点。
                                 </TextBlock>
                             </Border>
                         </Expander>

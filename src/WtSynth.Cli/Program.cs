@@ -5,7 +5,7 @@ using WtSynth.Core;
 
 namespace WtSynth.Cli;
 
-internal static class Program
+internal static partial class Program
 {
     public static async Task<int> Main(string[] args)
     {
@@ -39,6 +39,10 @@ internal static class Program
                 "matrix" => await CmdMatrixAsync(rest),
                 "init-save" => CmdInitSave(rest),
                 "discover" => CmdDiscover(),
+                "backup-create" or "backup-list" or "backup-inspect" or "backup-verify" or "backup-diff"
+                    or "backup-restore" or "backup-prune" => await CmdBackupAsync(cmd, rest),
+                "snapshot-list" or "snapshot-preview" or "snapshot-rollback" or "snapshot-delete"
+                    or "snapshot-recover" => await CmdSnapshotAsync(cmd, rest),
                 _ => UnknownCommand(cmd)
             };
         }
@@ -78,6 +82,21 @@ internal static class Program
               compat       [--donor <dir> ...] [--pack <file.wtpack|.wtpack.001>] [--password <pwd>] [--recipe <file>] [--reuse-mode smaller|compat|absolute] [--include-infantry] [--quick] [--out-json <report.json>]
               matrix       --recipe <file> [--recipe ...] --donor <dir> [--donor ...]
               discover     Auto-discover local Steam / Gaijin War Thunder installations
+              backup-create  --wop <dir> [--out <archive.wtbackup|dir>] [--accounts <a;b>] [--scopes <list>] [--include-skins] [--include-missions] [--include-replays] [--include-screenshots] [--no-mods] [--no-config] [--note <text>] [--pin] [--allow-running]
+              backup-list    --dir <wop-or-backup-dir> [--json]
+              backup-inspect --backup <archive.wtbackup> [--json]
+              backup-verify  --backup <archive.wtbackup>
+              backup-diff    --backup <archive.wtbackup> --wop <dir> [--accounts <a;b>] [--scopes <list>] [--json]
+              backup-restore --backup <archive.wtbackup> --wop <dir> [--accounts <a;b>] [--scopes <list>] [--clean-scope] [--no-safety-backup]
+              backup-prune   --dir <wop-or-backup-dir> [--keep <n>] [--max-mb <mb>] [--include-manual] [--dry-run]
+              snapshot-list     --wop <dir> [--json]
+              snapshot-preview  --wop <dir> [--id <id>] [--json]
+              snapshot-rollback --wop <dir> [--id <id>] [--accept-conflicts]
+              snapshot-delete   --wop <dir> (--id <id> [--cascade-older] | --keep <n> | --all)
+              snapshot-recover  --wop <dir>
+
+            Backup scopes: saves,native,config,mods,skins,missions,replays,screenshots
+            apply-patch and synthesize accept --no-restore-point to skip retaining a successful operation.
             """);
     }
 
@@ -499,9 +518,11 @@ internal static class Program
 
         if (dryRun) return plan.MissingCount == 0 ? 0 : 3;
 
-        var res = await WopDeltaEngine.ApplyMigrationAsync(plan, deltaPack, progress: CreateConsoleProgress());
+        var res = await WopDeltaEngine.ApplyMigrationAsync(plan, deltaPack, progress: CreateConsoleProgress(),
+            createRestorePoint: !HasFlag(map, "no-restore-point"));
         Console.WriteLine($"\nWOP Migration Complete ({res.ElapsedSeconds}s) -> {res.TargetDirectory}");
         Console.WriteLine($"  New Version: {res.TargetWopVersion} | Kept: {res.KeptUnchangedCount} | Hardlinked: {res.HardlinkedCount} | Extracted: {res.ExtractedCount} | Deleted: {res.DeletedCount}");
+        PrintRecoveryLocations(res.RestorePointId, res.BackupPath);
         return 0;
     }
 
@@ -518,6 +539,7 @@ internal static class Program
         bool forceCopy = HasFlag(map, "copy");
         bool repair = HasFlag(map, "repair");
         bool overwriteConfig = HasFlag(map, "overwrite-config");
+        var saveOptions = BuildCliSaveOptions(map);
         string? cachePath = OptionalArg(map, "cache");
 
         using IObjectProvider provider = !string.IsNullOrEmpty(packPath)
@@ -546,7 +568,8 @@ internal static class Program
                 deltaReader, deltaPool, baseWop, targetDir,
                 includeOptionalInfantry: includeInfantry,
                 forceCopy: forceCopy,
-                overwriteUserInit: overwriteConfig);
+                overwriteUserInit: overwriteConfig,
+                saveOptions: saveOptions);
 
             Console.WriteLine("\nWOP Upgrade / Downgrade Plan (Auto-detected Delta Pack):");
             Console.WriteLine($"  Mode              : {(mPlan.IsInPlace ? "IN-PLACE (原地更迭)" : $"SIDE-BY-SIDE -> {mPlan.TargetDirectory}")}");
@@ -561,19 +584,13 @@ internal static class Program
 
             if (!execute) return mPlan.MissingCount == 0 ? 0 : 3;
 
-            var mRes = await WopDeltaEngine.ApplyMigrationAsync(mPlan, deltaReader, progress: CreateConsoleProgress());
+            var mRes = await WopDeltaEngine.ApplyMigrationAsync(mPlan, deltaReader, progress: CreateConsoleProgress(),
+                createRestorePoint: !HasFlag(map, "no-restore-point"));
             Console.WriteLine($"\nWOP Upgrade/Downgrade Complete ({mRes.ElapsedSeconds}s) -> {mRes.TargetDirectory}");
             Console.WriteLine($"  Version: {mRes.TargetWopVersion} | Kept: {mRes.KeptUnchangedCount} | Hardlinked: {mRes.HardlinkedCount} | Extracted: {mRes.ExtractedCount} | Deleted: {mRes.DeletedCount}");
 
-            string smStr = OptionalArg(map, "save-mode") ?? "none";
-            var sm = ParseSaveMode(smStr);
-            if (sm != SaveTemplateMode.None)
-            {
-                var sr = SaveTemplateManager.InstallTemplate(mRes.TargetDirectory, sm, overwriteExisting: HasFlag(map, "overwrite-save"));
-                Console.WriteLine(sr.SkippedBecauseExists
-                    ? $"  [save] Save/{sr.AccountName} already exists; skipped."
-                    : $"  [save] Installed {sm} template into Save/{sr.AccountName} ({sr.FilesWritten} files).");
-            }
+            PrintSaveResult(mRes.SaveResult);
+            PrintRecoveryLocations(mRes.RestorePointId, mRes.BackupPath);
             return 0;
         }
 
@@ -648,24 +665,32 @@ internal static class Program
         if (!execute) return plan.MissingCount == 0 ? 0 : 3;
 
         Console.WriteLine("\n[synthesize] Executing plan...");
-        var res = await Synthesizer.ExecuteAsync(plan, provider, progress: CreateConsoleProgress());
+        var res = await Synthesizer.ExecuteAsync(plan, provider, progress: CreateConsoleProgress(),
+            createRestorePoint: !HasFlag(map, "no-restore-point"), saveOptions: saveOptions);
         Console.WriteLine($"\nSynthesis Complete ({res.ElapsedSeconds}s) -> {res.TargetDirectory}");
         Console.WriteLine($"  Hardlinked: {res.HardlinkedCount} | Copied: {res.CopiedCount} | Extracted: {res.ExtractedCount} | Skipped Optional: {res.SkippedOptionalCount}");
 
-        string saveModeStr = OptionalArg(map, "save-mode") ?? "none";
-        var saveMode = ParseSaveMode(saveModeStr);
-        if (saveMode != SaveTemplateMode.None)
-        {
-            var saveRes = SaveTemplateManager.InstallTemplate(
-                res.TargetDirectory,
-                saveMode,
-                overwriteExisting: HasFlag(map, "overwrite-save"));
-            if (saveRes.SkippedBecauseExists)
-                Console.WriteLine($"  [save] Save/{saveRes.AccountName} already exists; skipped (pass --overwrite-save to replace).");
-            else
-                Console.WriteLine($"  [save] Installed {saveMode} template into Save/{saveRes.AccountName} ({saveRes.FilesWritten} files, login: {saveRes.AccountName}/{saveRes.AccountName}).");
-        }
+        PrintSaveResult(res.SaveResult);
+        PrintRecoveryLocations(res.RestorePointId, null);
         return 0;
+    }
+
+    private static SaveInheritanceOptions? BuildCliSaveOptions(Dictionary<string, List<string>> map)
+    {
+        var mode = ParseSaveMode(OptionalArg(map, "save-mode") ?? "none");
+        return mode == SaveTemplateMode.None ? null : new SaveInheritanceOptions
+        {
+            Mode = mode == SaveTemplateMode.StarterEmpty ? SaveInheritanceMode.TemplateStarterEmpty : SaveInheritanceMode.TemplateFullUnlock,
+            OverwriteExistingAccounts = HasFlag(map, "overwrite-save")
+        };
+    }
+
+    private static void PrintSaveResult(SaveInheritanceResult? result)
+    {
+        if (result?.TemplateResult is not { } save) return;
+        Console.WriteLine(save.SkippedBecauseExists
+            ? $"  [save] Save/{save.AccountName} already exists; skipped (pass --overwrite-save to replace)."
+            : $"  [save] Installed {save.Mode} template into Save/{save.AccountName} ({save.FilesWritten} files).");
     }
 
     private static SaveTemplateMode ParseSaveMode(string s) => s.ToLowerInvariant() switch

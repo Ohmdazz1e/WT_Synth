@@ -72,6 +72,8 @@ public sealed class WopMigrationResult
     public int CarriedOverExtraCount { get; set; }
     public int SkippedOptionalCount { get; set; }
     public SaveInheritanceResult? SaveResult { get; set; }
+    public string? RestorePointId { get; set; }
+    public string? BackupPath { get; set; }
     public double ElapsedSeconds { get; set; }
 }
 
@@ -684,265 +686,99 @@ public static class WopDeltaEngine
         bool verifyExtractedSha256 = true,
         Assembly? saveTemplateAssembly = null,
         IProgress<ProgressUpdate>? progress = null,
-        CancellationToken ct = default)
+        CancellationToken ct = default,
+        bool createRestorePoint = true)
     {
         if (plan.MissingCount > 0)
         {
-            var sample = string.Join(", ", plan.FileItems
-                .Where(i => i.Action == PlanAction.MissingUnresolved)
-                .Take(5)
-                .Select(i => i.Entry.RelPath));
-            throw new InvalidOperationException(
-                $"无法执行版本更迭：缺少 {plan.MissingCount} 个必需文件（{Hashing.FormatBytes(plan.MissingBytes)}）。请确认源 WOP 版本与补丁包匹配，或添加一个本地联机版战雷目录作为辅助素材。示例：{sample}");
+            var sample = string.Join(", ", plan.FileItems.Where(i => i.Action == PlanAction.MissingUnresolved)
+                .Take(5).Select(i => i.Entry.RelPath));
+            throw new InvalidOperationException($"无法执行版本更迭，缺少 {plan.MissingCount} 个必需文件。示例：{sample}");
         }
 
         var sw = System.Diagnostics.Stopwatch.StartNew();
-        string targetNorm = Path.GetFullPath(plan.TargetDirectory);
+        using var instance = InstanceTransaction.Open(plan.TargetDirectory, create: true);
+        SystemGuards.EnsureNoLockingProcesses(instance.Root, "WOP 版本更迭");
+        if (await instance.RecoverAsync())
+            throw new InvalidOperationException("已恢复上次中断的操作，请重新生成迁移计划后重试。");
 
-        // Pre-flight safety checks: ensure no processes inside target directory hold file locks and enough disk space exists
-        SystemGuards.EnsureNoLockingProcesses(targetNorm, "WOP 版本更迭");
-        FileSystemHelper.EnsureSufficientDiskSpace(targetNorm, plan.ReuseCopyBytes + plan.ExtractBytes, "WOP 版本更迭");
+        var saves = SaveInheritanceManager.PlanChanges(plan.SourceDirectory, instance.Root, plan.SaveOptions, saveTemplateAssembly);
+        string? backupPath = null;
+        if (plan.IsInPlace && plan.SaveOptions?.BackupBeforeInPlaceUpgrade == true)
+            backupPath = (await UserBackupManager.CreateAsync(instance, new BackupOptions(Trigger: BackupTrigger.PreUpgrade),
+                progress, ct)).Path;
 
-        Directory.CreateDirectory(targetNorm);
-        Directory.CreateDirectory(Path.Combine(targetNorm, "Save"));
-        Directory.CreateDirectory(Path.Combine(targetNorm, "client", "offline-native", "Saves"));
-
-        // Optional pre-upgrade save backup (before touching any files!)
-        string? preBackupDir = null;
-        if (plan.SaveOptions != null && plan.IsInPlace && plan.SaveOptions.BackupBeforeInPlaceUpgrade)
-        {
-            preBackupDir = await Task.Run(() => SaveInheritanceManager.BackupSaves(targetNorm, ct), ct);
-        }
-
-        // For in-place migration, stage zero-extra-space NTFS hardlink/move rollback snapshots
-        // so that cancellation or mid-flight I/O errors cleanly restore the directory instead of leaving mixed versions.
-        string? rollbackDir = null;
-        var backedUpRelPaths = new List<string>();
-        var newlyAddedRelPaths = new List<string>();
-        bool targetSupportsHardlinks = FileSystemHelper.SupportsHardLinks(targetNorm);
-
-        if (plan.IsInPlace)
-        {
-            rollbackDir = Path.Combine(targetNorm, $".wtsynth_rollback_{DateTime.Now:yyyyMMdd_HHmmss}_{Environment.ProcessId}");
-            Directory.CreateDirectory(rollbackDir);
-            try { File.SetAttributes(rollbackDir, FileAttributes.Hidden); } catch { }
-
-            foreach (var item in plan.FileItems)
-            {
-                if (item.Action is not (PlanAction.ExtractFromProvider or PlanAction.ReuseCopy or PlanAction.ReuseHardlink))
-                    continue;
-                string rel = item.Entry.RelPath;
-                string full = Path.GetFullPath(Path.Combine(targetNorm, rel.Replace('/', Path.DirectorySeparatorChar)));
-                if (!full.StartsWith(targetNorm, StringComparison.OrdinalIgnoreCase)) continue;
-
-                if (File.Exists(full))
-                {
-                    string snapPath = Path.Combine(rollbackDir, rel.Replace('/', Path.DirectorySeparatorChar));
-                    Directory.CreateDirectory(Path.GetDirectoryName(snapPath)!);
-                    bool linked = targetSupportsHardlinks && SystemGuards.TryCreateHardLink(snapPath, full, out _);
-                    if (!linked)
-                    {
-                        // Non-NTFS fallback: copy small/medium files (<= 64MB) for rollback safety without exploding disk usage
-                        if (new FileInfo(full).Length <= 64L * 1024 * 1024)
-                            File.Copy(full, snapPath, overwrite: true);
-                        else
-                            continue;
-                    }
-                    backedUpRelPaths.Add(rel);
-                }
-                else
-                {
-                    newlyAddedRelPaths.Add(rel);
-                }
-            }
-        }
-
-        SynthesisResult synthRes;
-        int deletedCount = 0;
-        int carriedOver = 0;
-
+        var writes = Synthesizer.PlannedWrites(plan.FileItems);
+        var deletes = plan.FilesToDelete.Where(IsSafeToDeleteOnMigration).Distinct(InstancePaths.Comparer).ToArray();
+        var carry = plan.IsInPlace ? [] : plan.ExtraFilesToCarryOver.Where(f => File.Exists(f.SourceFullPath)).ToArray();
+        long writeBytes = checked(plan.ReuseCopyBytes + plan.ExtractBytes + saves.WriteBytes
+            + carry.Sum(f => new FileInfo(f.SourceFullPath).Length));
+        var paths = writes.Select(i => i.Entry.RelPath).Concat(deletes).Concat(carry.Select(f => f.RelPath))
+            .Concat(saves.Files).Append("wtsynth_state.json");
+        await instance.PrepareAsync("WOP 版本更迭", paths, saves.Directories.Concat(Synthesizer.RuntimeDirectories),
+            Synthesizer.SnapshotLinkCandidates(writes, saves.Files), writeBytes, ct);
         try
         {
-            // Execute file operations via Synthesizer (atomic temp+delete+move ensures NTFS hardlinks to Steam are NEVER polluted!)
+            instance.StartWriting();
             var synthPlan = new SynthesisPlan
             {
                 RecipeId = plan.TargetRecipeId,
                 WopVersion = plan.TargetWopVersion,
-                TargetDirectory = targetNorm,
-                Items = plan.FileItems,
-                Donors = new List<DonorSourceInfo>() // In-place intentionally targets current WOP
+                TargetDirectory = instance.Root,
+                Items = plan.FileItems
             };
+            var synth = await Synthesizer.ExecutePlanAsync(synthPlan, deltaPack, instance, false, verifyExtractedSha256,
+                maxParallelism, progress, ct);
 
-            synthRes = await Synthesizer.ExecuteAsync(
-                synthPlan,
-                deltaPack,
-                markHardlinksReadOnly: false,
-                verifyExtractedSha256: verifyExtractedSha256,
-                maxParallelism: maxParallelism,
-                progress: progress,
-                ct: ct);
-
-            // Safely remove obsolete / user-selected-for-deletion files (moving into rollback staging first during in-place migration)
-            foreach (string delRel in plan.FilesToDelete)
+            int deleted = 0;
+            foreach (string relative in deletes)
             {
                 ct.ThrowIfCancellationRequested();
-                if (!IsSafeToDeleteOnMigration(delRel)) continue;
-                string full = Path.GetFullPath(Path.Combine(targetNorm, delRel.Replace('/', Path.DirectorySeparatorChar)));
-                if (!full.StartsWith(targetNorm, StringComparison.OrdinalIgnoreCase)) continue;
-                if (File.Exists(full))
-                {
-                    File.SetAttributes(full, FileAttributes.Normal);
-                    if (rollbackDir != null)
-                    {
-                        string snapPath = Path.Combine(rollbackDir, delRel.Replace('/', Path.DirectorySeparatorChar));
-                        Directory.CreateDirectory(Path.GetDirectoryName(snapPath)!);
-                        if (File.Exists(snapPath))
-                        {
-                            File.SetAttributes(snapPath, FileAttributes.Normal);
-                            File.Delete(snapPath);
-                        }
-                        File.Move(full, snapPath);
-                        backedUpRelPaths.Add(delRel);
-                    }
-                    else
-                    {
-                        File.Delete(full);
-                    }
-                    deletedCount++;
-                }
+                string path = InstancePaths.Resolve(instance.Root, relative);
+                if (!File.Exists(path)) continue;
+                InstancePaths.DeleteFile(path);
+                deleted++;
             }
 
-            // In side-by-side new-directory mode, carry over local extra / kept-deleted files the user chose to keep
-            if (!plan.IsInPlace && plan.ExtraFilesToCarryOver.Count > 0)
+            foreach (var (relative, source) in carry)
             {
-                foreach (var (rel, srcFull) in plan.ExtraFilesToCarryOver)
-                {
-                    ct.ThrowIfCancellationRequested();
-                    if (!File.Exists(srcFull)) continue;
-                    string dstFull = Path.GetFullPath(Path.Combine(targetNorm, rel.Replace('/', Path.DirectorySeparatorChar)));
-                    if (!dstFull.StartsWith(targetNorm, StringComparison.OrdinalIgnoreCase)) continue;
-                    Directory.CreateDirectory(Path.GetDirectoryName(dstFull)!);
-                    if (File.Exists(dstFull)) File.SetAttributes(dstFull, FileAttributes.Normal);
-                    File.Copy(srcFull, dstFull, overwrite: true);
-                    carriedOver++;
-                }
+                ct.ThrowIfCancellationRequested();
+                string staged = instance.WorkFile();
+                File.Copy(source, staged);
+                InstancePaths.Replace(staged, InstancePaths.Resolve(instance.Root, relative));
             }
 
-            // Migration succeeded — clean up rollback staging directory!
-            if (rollbackDir != null && Directory.Exists(rollbackDir))
+            SaveInheritanceResult? saveResult = null;
+            if (plan.SaveOptions != null)
             {
-                try { Directory.Delete(rollbackDir, recursive: true); } catch { }
-                rollbackDir = null;
+                saveResult = await Task.Run(() => SaveInheritanceManager.ApplySaveInheritanceCore(plan.SourceDirectory,
+                    instance.Root, plan.SaveOptions, saveTemplateAssembly, ct, instance), ct);
+                saveResult.BackupDirectory = backupPath;
             }
+            string? restorePoint = await instance.CommitAsync(plan.IsInPlace && createRestorePoint, ct);
+            return new WopMigrationResult
+            {
+                TargetDirectory = instance.Root,
+                TargetWopVersion = plan.TargetWopVersion,
+                WasInPlace = plan.IsInPlace,
+                KeptUnchangedCount = synth.PreservedUserInitCount,
+                HardlinkedCount = synth.HardlinkedCount,
+                CopiedCount = synth.CopiedCount,
+                ExtractedCount = synth.ExtractedCount,
+                DeletedCount = deleted,
+                CarriedOverExtraCount = carry.Length,
+                SkippedOptionalCount = synth.SkippedOptionalCount,
+                SaveResult = saveResult,
+                BackupPath = backupPath,
+                RestorePointId = restorePoint,
+                ElapsedSeconds = Math.Round(sw.Elapsed.TotalSeconds, 2)
+            };
         }
         catch
         {
-            // Automatic rollback for in-place migration so target WOP stays intact
-            if (rollbackDir != null && Directory.Exists(rollbackDir))
-            {
-                TryRollbackInPlaceMigration(targetNorm, rollbackDir, backedUpRelPaths, newlyAddedRelPaths);
-            }
+            await instance.AbortAsync();
             throw;
         }
-
-        // Apply Save Inheritance / Backup / Template initialization
-        SaveInheritanceResult? saveResult = null;
-        if (plan.SaveOptions != null)
-        {
-            var effectiveSaveOpts = new SaveInheritanceOptions
-            {
-                Mode = plan.SaveOptions.Mode,
-                CustomSourcePath = plan.SaveOptions.CustomSourcePath,
-                BackupBeforeInPlaceUpgrade = preBackupDir == null && plan.SaveOptions.BackupBeforeInPlaceUpgrade,
-                InheritClientConfigBlk = plan.SaveOptions.InheritClientConfigBlk,
-                InheritModDirectory = plan.SaveOptions.InheritModDirectory,
-                InheritOfflineNativeSaves = plan.SaveOptions.InheritOfflineNativeSaves,
-                OverwriteExistingAccounts = plan.SaveOptions.OverwriteExistingAccounts,
-                SelectedAccounts = plan.SaveOptions.SelectedAccounts
-            };
-
-            saveResult = await Task.Run(() => SaveInheritanceManager.ApplySaveInheritance(
-                plan.SourceDirectory,
-                targetNorm,
-                effectiveSaveOpts,
-                resourceAssembly: saveTemplateAssembly,
-                ct: ct), ct);
-
-            if (preBackupDir != null && string.IsNullOrEmpty(saveResult.BackupDirectory))
-                saveResult.BackupDirectory = preBackupDir;
-        }
-
-        sw.Stop();
-        return new WopMigrationResult
-        {
-            TargetDirectory = targetNorm,
-            TargetWopVersion = plan.TargetWopVersion,
-            WasInPlace = plan.IsInPlace,
-            KeptUnchangedCount = synthRes.PreservedUserInitCount,
-            HardlinkedCount = synthRes.HardlinkedCount,
-            CopiedCount = synthRes.CopiedCount,
-            ExtractedCount = synthRes.ExtractedCount,
-            DeletedCount = deletedCount,
-            CarriedOverExtraCount = carriedOver,
-            SkippedOptionalCount = synthRes.SkippedOptionalCount,
-            SaveResult = saveResult,
-            ElapsedSeconds = Math.Round(sw.Elapsed.TotalSeconds, 2)
-        };
-    }
-
-    private static void TryRollbackInPlaceMigration(
-        string targetNorm,
-        string rollbackDir,
-        List<string> backedUpRelPaths,
-        List<string> newlyAddedRelPaths)
-    {
-        try
-        {
-            // 1. Remove any newly added files that did not exist before the failed migration
-            foreach (string rel in newlyAddedRelPaths)
-            {
-                try
-                {
-                    string full = Path.GetFullPath(Path.Combine(targetNorm, rel.Replace('/', Path.DirectorySeparatorChar)));
-                    if (!full.StartsWith(targetNorm, StringComparison.OrdinalIgnoreCase)) continue;
-                    if (File.Exists(full))
-                    {
-                        File.SetAttributes(full, FileAttributes.Normal);
-                        File.Delete(full);
-                    }
-                    string tmp = full + ".wtsynth.tmp";
-                    if (File.Exists(tmp)) File.Delete(tmp);
-                }
-                catch { }
-            }
-
-            // 2. Restore all overwritten / deleted original files from rollback staging
-            foreach (string rel in backedUpRelPaths.Distinct(StringComparer.OrdinalIgnoreCase))
-            {
-                try
-                {
-                    string snapPath = Path.GetFullPath(Path.Combine(rollbackDir, rel.Replace('/', Path.DirectorySeparatorChar)));
-                    if (!File.Exists(snapPath)) continue;
-
-                    string full = Path.GetFullPath(Path.Combine(targetNorm, rel.Replace('/', Path.DirectorySeparatorChar)));
-                    if (!full.StartsWith(targetNorm, StringComparison.OrdinalIgnoreCase)) continue;
-
-                    Directory.CreateDirectory(Path.GetDirectoryName(full)!);
-                    if (File.Exists(full))
-                    {
-                        File.SetAttributes(full, FileAttributes.Normal);
-                        File.Delete(full);
-                    }
-                    File.Move(snapPath, full);
-                }
-                catch { }
-            }
-
-            // 3. Remove rollback staging folder
-            if (Directory.Exists(rollbackDir))
-                Directory.Delete(rollbackDir, recursive: true);
-        }
-        catch { }
     }
 
     private static IEnumerable<string> EnumerateCleanableLocalFiles(string root)
@@ -981,7 +817,7 @@ public static class WopDeltaEngine
         string low = relPosix.ToLowerInvariant().Replace('\\', '/').TrimStart('/');
         if (string.IsNullOrEmpty(low) || low.Contains("..")) return false;
         if (low.StartsWith("save/") || low == "save" || low.StartsWith("save_backup_") || low.StartsWith(".wtsynth_rollback_")) return false;
-        if (low.StartsWith("mod/") || low == "mod") return false;
+        if (low.StartsWith("mod/") || low == "mod" || low == ".wtsynth" || low.StartsWith(".wtsynth/")) return false;
         if (low == "client/config.blk") return false;
         if (low.StartsWith("client/replays/") || low.StartsWith("client/.game_logs/") || low.StartsWith("client/offline-native/")) return false;
         return true;

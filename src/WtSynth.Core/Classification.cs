@@ -9,6 +9,7 @@ public static class Classification
         "work",
         "-",
         ".git",
+        InstancePaths.Storage,
         "__pycache__"
     };
 

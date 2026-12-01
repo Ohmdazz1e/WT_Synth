@@ -1,6 +1,3 @@
-using System.Text;
-using System.Text.Json;
-
 namespace WtSynth.Core;
 
 public sealed class SynthesisResult
@@ -13,6 +10,8 @@ public sealed class SynthesisResult
     public int SkippedOptionalCount { get; set; }
     public int PreservedUserInitCount { get; set; }
     public double ElapsedSeconds { get; set; }
+    public string? RestorePointId { get; set; }
+    public SaveInheritanceResult? SaveResult { get; set; }
 }
 
 /// <summary>
@@ -188,7 +187,63 @@ public static class Synthesizer
         bool verifyExtractedSha256 = true,
         int maxParallelism = 0,
         IProgress<ProgressUpdate>? progress = null,
-        CancellationToken ct = default)
+        CancellationToken ct = default,
+        bool createRestorePoint = true,
+        SaveInheritanceOptions? saveOptions = null,
+        string? saveSource = null,
+        System.Reflection.Assembly? saveTemplateAssembly = null)
+    {
+        ValidatePlan(plan);
+        string root = Path.GetFullPath(plan.TargetDirectory);
+        bool existing = Directory.Exists(Path.Combine(root, "client"))
+            || Directory.Exists(Path.Combine(root, "Save")) || File.Exists(Path.Combine(root, "wtsynth_state.json"));
+        using var instance = InstanceTransaction.Open(root, create: true);
+        SystemGuards.EnsureNoLockingProcesses(instance.Root, "合成/修复 WOP");
+        if (await instance.RecoverAsync())
+            throw new InvalidOperationException("已恢复上次中断的操作，请重新生成合成或修复计划后重试。");
+        var saves = SaveInheritanceManager.PlanChanges(saveSource, instance.Root, saveOptions, saveTemplateAssembly);
+        string? backupPath = existing && saveOptions?.BackupBeforeInPlaceUpgrade == true
+            ? (await UserBackupManager.CreateAsync(instance, new BackupOptions(Trigger: BackupTrigger.PreUpgrade), progress, ct)).Path
+            : null;
+        var writes = PlannedWrites(plan.Items);
+        var links = SnapshotLinkCandidates(writes, saves.Files);
+        await instance.PrepareAsync("合成/修复 WOP",
+            writes.Select(i => i.Entry.RelPath).Concat(saves.Files).Append("wtsynth_state.json"),
+            saves.Directories.Concat(RuntimeDirectories), links,
+            checked(plan.EstimatedDiskBytesNeeded + saves.WriteBytes), ct);
+        try
+        {
+            instance.StartWriting();
+            var result = await ExecutePlanAsync(plan, provider, instance, markHardlinksReadOnly, verifyExtractedSha256,
+                maxParallelism, progress, ct);
+            if (saveOptions != null && saveOptions.Mode != SaveInheritanceMode.None)
+            {
+                result.SaveResult = await Task.Run(() => SaveInheritanceManager.ApplySaveInheritanceCore(saveSource,
+                    instance.Root, saveOptions, saveTemplateAssembly, ct, instance), ct);
+                result.SaveResult.BackupDirectory = backupPath;
+            }
+            result.RestorePointId = await instance.CommitAsync(existing && createRestorePoint, ct);
+            return result;
+        }
+        catch
+        {
+            await instance.AbortAsync();
+            throw;
+        }
+    }
+
+    internal static readonly string[] RuntimeDirectories = ["Save", "client/offline-native/Saves"];
+
+    internal static PlanItem[] PlannedWrites(IEnumerable<PlanItem> items) =>
+        items.Where(i => i.Action is PlanAction.ReuseHardlink or PlanAction.ReuseCopy or PlanAction.ExtractFromProvider).ToArray();
+
+    internal static HashSet<string> SnapshotLinkCandidates(IEnumerable<PlanItem> writes, ISet<string> saveWrites) =>
+        writes.Where(item => (item.Entry.Role is FileRole.ClientCore or FileRole.ClientAsset or FileRole.OptionalDlc)
+                && item.Entry.RelPath.StartsWith("client/", StringComparison.OrdinalIgnoreCase)
+                && Classification.IsSafeToHardlink(item.Entry) && !saveWrites.Contains(item.Entry.RelPath))
+            .Select(item => item.Entry.RelPath).ToHashSet(InstancePaths.Comparer);
+
+    private static void ValidatePlan(SynthesisPlan plan)
     {
         if (plan.MissingCount > 0)
         {
@@ -201,7 +256,7 @@ public static class Synthesizer
         }
 
         // Guard against synthesizing directly into a genuine online War Thunder donor directory!
-        string targetNorm = Path.GetFullPath(plan.TargetDirectory).TrimEnd(Path.DirectorySeparatorChar);
+        string targetNorm = Path.TrimEndingDirectorySeparator(Path.GetFullPath(plan.TargetDirectory));
         foreach (var d in plan.Donors)
         {
             if (d.IsWopRoot) continue; // Allow in-place upgrade/overwrite on an existing WOP directory
@@ -209,11 +264,13 @@ public static class Synthesizer
             if (targetNorm.Equals(donorNorm, StringComparison.OrdinalIgnoreCase))
                 throw new InvalidOperationException($"Refusing to overwrite online War Thunder directory directly: {targetNorm}");
         }
+    }
 
-        // Pre-flight safety checks: ensure no game/launcher processes hold locks and target drive has enough free space
-        SystemGuards.EnsureNoLockingProcesses(targetNorm, "合成/修复 WOP");
-        FileSystemHelper.EnsureSufficientDiskSpace(targetNorm, plan.EstimatedDiskBytesNeeded, "合成/修复 WOP");
-
+    internal static async Task<SynthesisResult> ExecutePlanAsync(SynthesisPlan plan, IObjectProvider provider,
+        InstanceTransaction instance, bool markHardlinksReadOnly, bool verifyExtractedSha256, int maxParallelism,
+        IProgress<ProgressUpdate>? progress, CancellationToken ct)
+    {
+        string targetNorm = instance.Root;
         var sw = System.Diagnostics.Stopwatch.StartNew();
         Directory.CreateDirectory(targetNorm);
         // Ensure required runtime directories exist
@@ -239,7 +296,7 @@ public static class Synthesizer
             new ParallelOptions { MaxDegreeOfParallelism = degree, CancellationToken = ct },
             async (item, token) =>
             {
-                string destPath = Path.Combine(targetNorm, item.Entry.RelPath.Replace('/', Path.DirectorySeparatorChar));
+                string destPath = InstancePaths.Resolve(targetNorm, item.Entry.RelPath);
 
                 switch (item.Action)
                 {
@@ -252,13 +309,12 @@ public static class Synthesizer
                         break;
 
                     case PlanAction.ReuseHardlink:
-                        EnsureParentDir(destPath);
-                        RemoveIfExists(destPath);
-                        if (TryCreateHardLink(destPath, item.DonorFullPath!, out int hlErr))
+                        string link = instance.WorkFile();
+                        if (SystemGuards.TryCreateHardLink(link, item.DonorFullPath!, out int hlErr))
                         {
                             if (markHardlinksReadOnly)
                             {
-                                try { File.SetAttributes(destPath, File.GetAttributes(destPath) | FileAttributes.ReadOnly); } catch { }
+                                try { File.SetAttributes(link, File.GetAttributes(link) | FileAttributes.ReadOnly); } catch { }
                             }
                             Interlocked.Increment(ref hardlinked);
                         }
@@ -269,21 +325,23 @@ public static class Synthesizer
                                 Console.Error.WriteLine($"[warn] CreateHardLinkW failed (Win32 error {hlErr}) for {item.Entry.RelPath}; falling back to copy.");
                             }
                             // Fallback to copy if NTFS hardlink fails (e.g. non-NTFS FS or 1024-link limit)
-                            await CopyFileAsync(item.DonorFullPath!, destPath, token);
+                            await CopyFileAsync(item.DonorFullPath!, link, token);
                             Interlocked.Increment(ref copied);
                         }
+                        InstancePaths.Replace(link, destPath);
                         break;
 
                     case PlanAction.ReuseCopy:
-                        EnsureParentDir(destPath);
-                        RemoveIfExists(destPath);
-                        await CopyFileAsync(item.DonorFullPath!, destPath, token);
+                        string copy = instance.WorkFile();
+                        await CopyFileAsync(item.DonorFullPath!, copy, token);
+                        InstancePaths.Replace(copy, destPath);
                         Interlocked.Increment(ref copied);
                         break;
 
                     case PlanAction.ExtractFromProvider:
-                        EnsureParentDir(destPath);
-                        await provider.ExtractObjectToFileAsync(item.Entry.Sha256, destPath, verifyExtractedSha256, token);
+                        string extractedFile = instance.WorkFile();
+                        await provider.ExtractObjectToFileAsync(item.Entry.Sha256, extractedFile, verifyExtractedSha256, token);
+                        InstancePaths.Replace(extractedFile, destPath);
                         Interlocked.Increment(ref extracted);
                         break;
                 }
@@ -321,47 +379,20 @@ public static class Synthesizer
             donors = plan.Donors.Select(d => new { d.Label, d.RootPath, d.DetectedVersion }),
             result
         };
-        await File.WriteAllTextAsync(statePath, JsonSerializer.Serialize(receipt, RecipeSerializer.JsonOptions), new UTF8Encoding(false), ct);
+        ct.ThrowIfCancellationRequested();
+        string stagedReceipt = instance.WorkFile();
+        InstancePaths.WriteJson(stagedReceipt, receipt);
+        InstancePaths.Replace(stagedReceipt, statePath);
 
         return result;
     }
 
-    private static void EnsureParentDir(string filePath)
-    {
-        string? dir = Path.GetDirectoryName(filePath);
-        if (!string.IsNullOrEmpty(dir))
-            Directory.CreateDirectory(dir);
-    }
-
-    private static void RemoveIfExists(string filePath)
-    {
-        if (File.Exists(filePath))
-        {
-            File.SetAttributes(filePath, FileAttributes.Normal);
-            File.Delete(filePath);
-        }
-    }
-
-    private static bool TryCreateHardLink(string newLinkPath, string existingFilePath, out int win32Error)
-        => SystemGuards.TryCreateHardLink(newLinkPath, existingFilePath, out win32Error);
-
     private static async Task CopyFileAsync(string src, string dst, CancellationToken ct)
     {
-        string tmp = dst + ".wtsynth.tmp";
-        try
-        {
-            await using (var s = new FileStream(src, FileMode.Open, FileAccess.Read, FileShare.Read, 1024 * 1024, FileOptions.Asynchronous | FileOptions.SequentialScan))
-            await using (var d = new FileStream(tmp, FileMode.Create, FileAccess.Write, FileShare.None, 1024 * 1024, FileOptions.Asynchronous))
-            {
-                await s.CopyToAsync(d, 1024 * 1024, ct);
-            }
-            RemoveIfExists(dst);
-            File.Move(tmp, dst);
-        }
-        catch
-        {
-            if (File.Exists(tmp)) try { File.Delete(tmp); } catch { }
-            throw;
-        }
+        await using var source = new FileStream(src, FileMode.Open, FileAccess.Read, FileShare.Read,
+            1024 * 1024, FileOptions.Asynchronous | FileOptions.SequentialScan);
+        await using var destination = new FileStream(dst, FileMode.CreateNew, FileAccess.Write, FileShare.None,
+            1024 * 1024, FileOptions.Asynchronous);
+        await source.CopyToAsync(destination, 1024 * 1024, ct);
     }
 }
