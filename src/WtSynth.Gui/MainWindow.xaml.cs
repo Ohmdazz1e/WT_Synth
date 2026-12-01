@@ -6,6 +6,7 @@ using System.Reflection;
 using System.Runtime.InteropServices;
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Input;
 using System.Windows.Media;
 using System.Windows.Navigation;
 using Microsoft.Win32;
@@ -50,6 +51,7 @@ public partial class MainWindow : Window
     private readonly ObservableCollection<RecipeChoice> _recipes = new();
     private List<VerifyRowView> _allVerifyRows = new();
     private VerifyReport? _lastVerifyReport;
+    private CompatibilityReport? _lastCompatReport;
     private CancellationTokenSource? _cts;
 
     // Advanced diff file retention selections & scan caches
@@ -80,6 +82,7 @@ public partial class MainWindow : Window
         LoadBuiltinRecipes();
         AutoDiscoverDonors();
         AutoLoadAdjacentWtPack();
+        RefreshQuickCompatibilityBanner();
     }
 
     private void AutoLoadAdjacentWtPack()
@@ -155,6 +158,7 @@ public partial class MainWindow : Window
                 TargetDirBox.Text = Path.Combine(root, "WarThunderOffline_0.9.5");
         }
         UpdateHardlinkHint();
+        RefreshQuickCompatibilityBanner();
         Log($"自动探测到 {dirs.Count} 个本地战雷安装目录。");
     }
 
@@ -167,6 +171,7 @@ public partial class MainWindow : Window
         {
             _donors.Add(dlg.FolderName);
             UpdateHardlinkHint();
+            RefreshQuickCompatibilityBanner();
         }
     }
 
@@ -176,6 +181,7 @@ public partial class MainWindow : Window
         {
             _donors.Remove(s);
             UpdateHardlinkHint();
+            RefreshQuickCompatibilityBanner();
         }
     }
 
@@ -183,6 +189,132 @@ public partial class MainWindow : Window
         "WtSynth 离线包与分卷 (*.wtpack;*.wtpack.001;*.wtpack.part001;*.wtpack.part1;*.zip;*.zip.001)|*.wtpack;*.wtpack.001;*.wtpack.part001;*.wtpack.part1;*.zip;*.zip.001|" +
         "所有分卷文件 (*.wtpack.*;*.zip.*)|*.wtpack.*;*.zip.*|" +
         "所有文件 (*.*)|*.*";
+
+    // ==================== PASSWORD INPUT HELPERS ====================
+
+    private static string ReadPassword(PasswordBox? pwdBox, TextBox? plainBox, CheckBox? showCheck)
+    {
+        if (showCheck?.IsChecked == true)
+            return plainBox?.Text ?? "";
+        return pwdBox?.Password ?? "";
+    }
+
+    private static void ClearPassword(PasswordBox? pwdBox, TextBox? plainBox)
+    {
+        if (pwdBox != null) pwdBox.Password = "";
+        if (plainBox != null) plainBox.Text = "";
+    }
+
+    private static void TogglePasswordVisibility(PasswordBox? pwdBox, TextBox? plainBox, bool show)
+    {
+        if (pwdBox == null || plainBox == null) return;
+        if (show)
+        {
+            plainBox.Text = pwdBox.Password;
+            pwdBox.Visibility = Visibility.Collapsed;
+            plainBox.Visibility = Visibility.Visible;
+            plainBox.Focus();
+            plainBox.CaretIndex = plainBox.Text.Length;
+        }
+        else
+        {
+            pwdBox.Password = plainBox.Text;
+            plainBox.Visibility = Visibility.Collapsed;
+            pwdBox.Visibility = Visibility.Visible;
+            pwdBox.Focus();
+        }
+    }
+
+    private string GetSynthPackPassword() => ReadPassword(SynthPackPasswordBox, SynthPackPasswordPlainBox, SynthShowPwdCheck);
+    private string GetPackCreatePassword() => ReadPassword(PackCreatePasswordBox, PackCreatePasswordPlainBox, PackCreateShowPwdCheck);
+    private string GetDeltaCreatePassword() => ReadPassword(DeltaCreatePasswordBox, DeltaCreatePasswordPlainBox, DeltaCreateShowPwdCheck);
+    private string GetMigratePatchPassword() => ReadPassword(MigratePatchPasswordBox, MigratePatchPasswordPlainBox, MigrateShowPwdCheck);
+
+    private void OnSynthShowPwdChanged(object sender, RoutedEventArgs e)
+        => TogglePasswordVisibility(SynthPackPasswordBox, SynthPackPasswordPlainBox, SynthShowPwdCheck?.IsChecked == true);
+
+    private void OnPackCreateShowPwdChanged(object sender, RoutedEventArgs e)
+        => TogglePasswordVisibility(PackCreatePasswordBox, PackCreatePasswordPlainBox, PackCreateShowPwdCheck?.IsChecked == true);
+
+    private void OnDeltaCreateShowPwdChanged(object sender, RoutedEventArgs e)
+        => TogglePasswordVisibility(DeltaCreatePasswordBox, DeltaCreatePasswordPlainBox, DeltaCreateShowPwdCheck?.IsChecked == true);
+
+    private void OnMigrateShowPwdChanged(object sender, RoutedEventArgs e)
+        => TogglePasswordVisibility(MigratePatchPasswordBox, MigratePatchPasswordPlainBox, MigrateShowPwdCheck?.IsChecked == true);
+
+    private void OnSynthPackPasswordKeyDown(object sender, KeyEventArgs e)
+    {
+        if (e.Key == Key.Enter)
+        {
+            e.Handled = true;
+            OnSynthLoadPackWithPasswordClick(sender, e);
+        }
+    }
+
+    private void OnSynthLoadPackWithPasswordClick(object sender, RoutedEventArgs e)
+    {
+        string packPath = PackPathBox.Text.Trim();
+        if (string.IsNullOrWhiteSpace(packPath))
+        {
+            MessageBox.Show("请先选择补丁包或升级/降级包 (.wtpack / 分卷)。", "提示", MessageBoxButton.OK, MessageBoxImage.Information);
+            return;
+        }
+        LoadPackIntoSynthTab(packPath, isExplicitVerify: true);
+    }
+
+    private void OnMigratePatchPasswordKeyDown(object sender, KeyEventArgs e)
+    {
+        if (e.Key == Key.Enter)
+        {
+            e.Handled = true;
+            OnMigrateLoadPatchWithPasswordClick(sender, e);
+        }
+    }
+
+    private void OnMigrateLoadPatchWithPasswordClick(object sender, RoutedEventArgs e)
+    {
+        string patchPath = MigratePatchBox.Text.Trim();
+        if (string.IsNullOrWhiteSpace(patchPath))
+        {
+            MessageBox.Show("请先选择升级/降级包 (.wtpack / 分卷)。", "提示", MessageBoxButton.OK, MessageBoxImage.Information);
+            return;
+        }
+        LoadDeltaPackIntoMigrateTab(patchPath, isExplicitVerify: true);
+    }
+
+    /// <summary>
+    /// If path is an encrypted .wtpack, prompts the user for its password (empty default allowed so wrong/empty password errors cleanly).
+    /// Returns false if the user cancelled the prompt dialog.
+    /// </summary>
+    private bool TryPromptPasswordIfPackEncrypted(string path, string roleLabel, out string? password)
+    {
+        password = null;
+        if (string.IsNullOrWhiteSpace(path) || Directory.Exists(path) || !WtPackVolumeResolver.IsWtPackOrVolumePath(path) || !WtPackVolumeResolver.Exists(path))
+            return true;
+
+        try
+        {
+            var header = WtPackReader.Probe(path);
+            if (!header.IsEncrypted)
+                return true;
+        }
+        catch
+        {
+            return true;
+        }
+
+        var dlg = new PasswordPromptWindow(
+            $"需要密码：{roleLabel}",
+            $"文件 “{Path.GetFileName(path)}” 已设置密码保护。\n请输入密码（不输入直接确定则默认为空密码）：")
+        {
+            Owner = this
+        };
+        if (dlg.ShowDialog() != true)
+            return false;
+
+        password = dlg.EnteredPassword;
+        return true;
+    }
 
     private void OnBrowsePack(object sender, RoutedEventArgs e)
     {
@@ -193,27 +325,35 @@ public partial class MainWindow : Window
         };
         if (dlg.ShowDialog() == true)
         {
-            LoadPackIntoSynthTab(dlg.FileName);
+            LoadPackIntoSynthTab(dlg.FileName, isExplicitVerify: false);
         }
     }
 
-    private void LoadPackIntoSynthTab(string fileName)
+    private void LoadPackIntoSynthTab(string fileName, bool isExplicitVerify = false)
     {
         PackPathBox.Text = fileName;
+        string password = GetSynthPackPassword();
         try
         {
-            using var reader = WtPackReader.Open(fileName);
+            using var reader = WtPackReader.Open(fileName, password);
             bool isDelta = reader.PackKind == PackKind.WopDeltaPatch;
+            string lockTag = reader.IsEncrypted ? "🔒 " : "";
             string kindTag = isDelta ? "升降级差分包" : "在线合成包";
             string volTag = reader.IsMultiVolume ? $" · {reader.VolumeCount}分卷" : "";
             string modeLabel = isDelta
-                ? $"升降级包{volTag} ({reader.SourceWopVersion ?? "?"} → {reader.GetEmbeddedRecipes().FirstOrDefault()?.WopVersion ?? "?"})"
-                : (reader.PackReuseMode == ReuseMode.BetterCompatibilityModelsOnly
-                    ? $"{kindTag}{volTag} · 高兼容(仅复用建模)"
-                    : $"{kindTag}{volTag} · 小体积(全复用)");
+                ? $"{lockTag}升降级包{volTag} ({reader.SourceWopVersion ?? "?"} → {reader.GetEmbeddedRecipes().FirstOrDefault()?.WopVersion ?? "?"})"
+                : $"{lockTag}{kindTag}{volTag} · {Classification.GetReuseModeShortBadge(reader.PackReuseMode)}";
             PackModeBadge.Text = modeLabel;
+            PackModeBadge.Foreground = new SolidColorBrush(Color.FromRgb(71, 85, 105));
             if (!isDelta)
-                SynthReuseModeCombo.SelectedIndex = reader.PackReuseMode == ReuseMode.BetterCompatibilityModelsOnly ? 1 : 0;
+            {
+                SynthReuseModeCombo.SelectedIndex = reader.PackReuseMode switch
+                {
+                    ReuseMode.AbsoluteCompatibilityStandalone => 2,
+                    ReuseMode.BetterCompatibilityModelsOnly => 1,
+                    _ => 0
+                };
+            }
 
             SynthBtn.Content = isDelta ? "开始升级/降级" : "开始合成/复写";
             if (isDelta)
@@ -223,7 +363,7 @@ public partial class MainWindow : Window
                 PlanSummaryBorder.BorderBrush = new SolidColorBrush(Color.FromRgb(253, 224, 71));
                 PlanSummaryText.Foreground = new SolidColorBrush(Color.FromRgb(133, 77, 14));
                 PlanSummaryText.Text =
-                    $"已载入 WOP 升级/降级差分包{volTag}：{reader.SourceWopVersion ?? "原版本"} → {dstVer}（{reader.ObjectCount} 个更新对象，需清理 {reader.DeletedPaths.Count} 个旧文件）。" +
+                    $"已载入{lockTag}WOP 升级/降级差分包{volTag}：{reader.SourceWopVersion ?? "原版本"} → {dstVer}（{reader.ObjectCount} 个更新对象，需清理 {reader.DeletedPaths.Count} 个旧文件）。" +
                     $"将“目标/当前 WOP”指向现有 WOP 根目录即可原地更迭（保留 Save/Mod），或指向新目录实现双版本共存！";
             }
             else
@@ -231,10 +371,13 @@ public partial class MainWindow : Window
                 PlanSummaryBorder.Background = new SolidColorBrush(Color.FromRgb(239, 246, 255));
                 PlanSummaryBorder.BorderBrush = new SolidColorBrush(Color.FromRgb(191, 219, 254));
                 PlanSummaryText.Foreground = new SolidColorBrush(Color.FromRgb(30, 58, 138));
+                PlanSummaryText.Text =
+                    $"已载入{lockTag}WOP 在线合成包{volTag}：{reader.GetEmbeddedRecipes().FirstOrDefault()?.WopVersion ?? "目标版本"}（{reader.ObjectCount} 个去重对象，{Hashing.FormatBytes(reader.PackageFileSize)}）。可直接点击“预演方案”或“开始合成/复写”。";
             }
 
             string volDetail = reader.IsMultiVolume ? $"共 {reader.VolumeCount} 卷, " : "";
-            Log($"已加载补丁包: {Path.GetFileName(reader.PackagePath)} ({volDetail}总计 {Hashing.FormatBytes(reader.PackageFileSize)}, {reader.ObjectCount} 对象, {modeLabel})");
+            string encDetail = reader.IsEncrypted ? "已加密解锁, " : "";
+            Log($"已加载补丁包: {Path.GetFileName(reader.PackagePath)} ({encDetail}{volDetail}总计 {Hashing.FormatBytes(reader.PackageFileSize)}, {reader.ObjectCount} 对象, {modeLabel})");
             if (!string.IsNullOrWhiteSpace(reader.Description))
                 Log($"  说明: {reader.Description}");
 
@@ -254,6 +397,34 @@ public partial class MainWindow : Window
                 }
             }
             BuiltinCountBadge.Text = $"已加载 SHA 表: {_recipes.Count} 份";
+            RefreshQuickCompatibilityBanner();
+        }
+        catch (WtPackPasswordException pex)
+        {
+            if (!isExplicitVerify && pex.PasswordWasEmpty && pex.IsPackEncrypted)
+            {
+                PackModeBadge.Text = "🔒 已加密（请输入密码）";
+                PackModeBadge.Foreground = new SolidColorBrush(Color.FromRgb(180, 83, 9));
+                PlanSummaryBorder.Background = new SolidColorBrush(Color.FromRgb(254, 243, 199));
+                PlanSummaryBorder.BorderBrush = new SolidColorBrush(Color.FromRgb(251, 191, 36));
+                PlanSummaryText.Foreground = new SolidColorBrush(Color.FromRgb(146, 64, 14));
+                PlanSummaryText.Text = $"检测到加密补丁包/升级包（{Path.GetFileName(fileName)}），请在“补丁/升级包密码”栏输入密码后点击“验证 / 载入”或直接执行（不输入默认为空密码将报错）。";
+                Log($"[提示] 检测到加密补丁包 {Path.GetFileName(fileName)}，请输入密码后使用。");
+                RefreshQuickCompatibilityBanner();
+                if (SynthShowPwdCheck?.IsChecked == true) SynthPackPasswordPlainBox?.Focus();
+                else SynthPackPasswordBox?.Focus();
+            }
+            else
+            {
+                PackModeBadge.Text = "🔒 密码错误";
+                PackModeBadge.Foreground = new SolidColorBrush(Color.FromRgb(185, 28, 28));
+                PlanSummaryBorder.Background = new SolidColorBrush(Color.FromRgb(254, 242, 242));
+                PlanSummaryBorder.BorderBrush = new SolidColorBrush(Color.FromRgb(252, 165, 165));
+                PlanSummaryText.Foreground = new SolidColorBrush(Color.FromRgb(153, 27, 27));
+                PlanSummaryText.Text = pex.Message;
+                Log($"[错误] {pex.Message}");
+                MessageBox.Show(pex.Message, "密码错误", MessageBoxButton.OK, MessageBoxImage.Error);
+            }
         }
         catch (Exception ex)
         {
@@ -272,15 +443,21 @@ public partial class MainWindow : Window
             Filter = "支持的所有表 (*.wtrecipe.json;*.wtrecipe.br;*.wtpack;*.wtpack.001;*.zip;*.zip.001;*.sha256;*.txt)|*.wtrecipe.json;*.wtrecipe.br;*.wtpack;*.wtpack.001;*.zip;*.zip.001;*.sha256;*.txt|所有文件 (*.*)|*.*"
         };
         if (dlg.ShowDialog() != true) return;
+        if (!TryPromptPasswordIfPackEncrypted(dlg.FileName, "导入外部补丁包配方", out string? pwd))
+            return;
         try
         {
-            var r = RecipeSerializer.LoadAny(dlg.FileName);
+            var r = RecipeSerializer.LoadAny(dlg.FileName, pwd);
             var choice = new RecipeChoice { Recipe = r, SourceTag = $"外部:{Path.GetFileName(dlg.FileName)}" };
             _recipes.Insert(0, choice);
             if (selectForSynth) SynthRecipeCombo.SelectedItem = choice;
             else VerifyRecipeCombo.SelectedItem = choice;
             BuiltinCountBadge.Text = $"已加载 SHA 表: {_recipes.Count} 份";
             Log($"已导入外部 SHA 表: {choice.DisplayName}");
+        }
+        catch (WtPackPasswordException pex)
+        {
+            MessageBox.Show(pex.Message, "密码错误", MessageBoxButton.OK, MessageBoxImage.Error);
         }
         catch (Exception ex)
         {
@@ -322,7 +499,11 @@ public partial class MainWindow : Window
             VerifyTargetBox.Text = dlg.FolderName;
     }
 
-    private void OnTargetDirChanged(object sender, TextChangedEventArgs e) => UpdateHardlinkHint();
+    private void OnTargetDirChanged(object sender, TextChangedEventArgs e)
+    {
+        UpdateHardlinkHint();
+        RefreshQuickCompatibilityBanner();
+    }
 
     private void UpdateHardlinkHint()
     {
@@ -336,6 +517,8 @@ public partial class MainWindow : Window
             string targetFull = Path.GetFullPath(TargetDirBox.Text);
             string? targetVol = Path.GetPathRoot(targetFull);
             string fsFormat = FileSystemHelper.GetDriveFormat(targetFull) ?? "未知文件系统";
+            long? freeBytes = FileSystemHelper.GetAvailableFreeSpaceBytes(targetFull);
+            string freeHint = freeBytes.HasValue ? $"，剩余 {Hashing.FormatBytes(freeBytes.Value)}" : "";
             bool supportsHl = FileSystemHelper.SupportsHardLinks(targetFull);
             bool anySame = _donors.Any(d => DonorPool.SameVolume(Path.GetPathRoot(d), targetVol));
 
@@ -344,17 +527,17 @@ public partial class MainWindow : Window
                 string extra = fsFormat.Equals("FAT32", StringComparison.OrdinalIgnoreCase)
                     ? "（单文件上限 4GB，推荐使用分卷 .wtpack）"
                     : "";
-                HardlinkHintText.Text = $"目标盘 ({targetVol} {fsFormat})：不支持硬链接，将自动复制复用{extra}";
+                HardlinkHintText.Text = $"目标盘 ({targetVol} {fsFormat}{freeHint})：不支持硬链接，将自动复制复用{extra}";
                 HardlinkHintText.Foreground = new SolidColorBrush(Color.FromRgb(180, 83, 9));
             }
             else if (anySame)
             {
-                HardlinkHintText.Text = $"同盘符 ({targetVol} {fsFormat})：支持零空间硬链接";
+                HardlinkHintText.Text = $"同盘符 ({targetVol} {fsFormat}{freeHint})：支持零空间硬链接（配置类小文件自动独立复制防互改）";
                 HardlinkHintText.Foreground = new SolidColorBrush(Color.FromRgb(15, 118, 110));
             }
             else
             {
-                HardlinkHintText.Text = $"跨盘符 (目标 {targetVol} {fsFormat})：将复制复用（输出到 {Path.GetPathRoot(_donors[0])} 盘可零空间硬链接）";
+                HardlinkHintText.Text = $"跨盘符 (目标 {targetVol} {fsFormat}{freeHint})：将复制复用（输出到 {Path.GetPathRoot(_donors[0])} 盘可零空间硬链接）";
                 HardlinkHintText.Foreground = new SolidColorBrush(Color.FromRgb(180, 83, 9));
             }
         }
@@ -390,9 +573,270 @@ public partial class MainWindow : Window
 
     private static ReuseMode ReadReuseModeFromCombo(ComboBox combo)
     {
-        if (combo.SelectedItem is ComboBoxItem item && item.Tag is string tag && tag == "Compat")
-            return ReuseMode.BetterCompatibilityModelsOnly;
+        if (combo.SelectedItem is ComboBoxItem item && item.Tag is string tag)
+        {
+            return tag switch
+            {
+                "Absolute" => ReuseMode.AbsoluteCompatibilityStandalone,
+                "Compat" => ReuseMode.BetterCompatibilityModelsOnly,
+                _ => ReuseMode.SmallerSizeAllMatching
+            };
+        }
         return ReuseMode.SmallerSizeAllMatching;
+    }
+
+    private void OnSynthCompatInputChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (!IsLoaded) return;
+        RefreshQuickCompatibilityBanner();
+    }
+
+    private void OnPackReuseModeChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (PackReuseModeHintText == null || PackOutputPathBox == null) return;
+        ReuseMode mode = ReadReuseModeFromCombo(PackReuseModeCombo);
+        string suffix = Classification.GetReuseModeFileSuffix(mode);
+
+        // Keep default output file name synced with selected reuse mode
+        string curOut = PackOutputPathBox.Text.Trim();
+        if (!string.IsNullOrEmpty(curOut))
+        {
+            string file = Path.GetFileName(curOut);
+            if (file.Equals("wop_pack_smaller.wtpack", StringComparison.OrdinalIgnoreCase)
+                || file.Equals("wop_pack_compat.wtpack", StringComparison.OrdinalIgnoreCase)
+                || file.Equals("wop_pack_absolute.wtpack", StringComparison.OrdinalIgnoreCase))
+            {
+                string? dir = Path.GetDirectoryName(curOut);
+                PackOutputPathBox.Text = string.IsNullOrEmpty(dir)
+                    ? $"wop_pack_{suffix}.wtpack"
+                    : Path.Combine(dir, $"wop_pack_{suffix}.wtpack");
+            }
+        }
+
+        if (mode == ReuseMode.AbsoluteCompatibilityStandalone)
+        {
+            PackReuseModeHintText.Text = "绝对兼容性：跳过联机版比对，全量打包所有必需资产（~65-75 GB，支持无联机版及跨任意大版本 100% 合成），建议下方分卷选 3800 MB 或 1900 MB。";
+            PackReuseModeHintText.Foreground = new SolidColorBrush(Color.FromRgb(15, 118, 110));
+            PackReuseModeHintText.Visibility = Visibility.Visible;
+        }
+        else if (mode == ReuseMode.BetterCompatibilityModelsOnly)
+        {
+            PackReuseModeHintText.Text = "更好兼容性：跳过联机版一致的 3D 建模/贴图 (.grp/.dxp.bin)，将引擎/地图/音效/UI/DLL/索引头全部独立打入包内（同大版本跨热修 ~99.9%+ 兼容）。";
+            PackReuseModeHintText.Foreground = new SolidColorBrush(Color.FromRgb(3, 105, 161));
+            PackReuseModeHintText.Visibility = Visibility.Visible;
+        }
+        else
+        {
+            PackReuseModeHintText.Visibility = Visibility.Collapsed;
+        }
+    }
+
+    private List<string> CollectEffectiveCompatClientDirs()
+    {
+        var dirs = new List<string>(_donors);
+        string targetDir = TargetDirBox?.Text.Trim() ?? "";
+        if (!string.IsNullOrEmpty(targetDir) && Directory.Exists(Path.Combine(targetDir, "client")))
+        {
+            if (!dirs.Contains(targetDir, StringComparer.OrdinalIgnoreCase))
+                dirs.Add(targetDir);
+        }
+        return dirs;
+    }
+
+    private void RefreshQuickCompatibilityBanner()
+    {
+        if (CompatBannerText == null || CompatGradeBadge == null || CompatGradeBadgeText == null)
+            return;
+
+        var recipe = (SynthRecipeCombo?.SelectedItem as RecipeChoice)?.Recipe;
+        if (recipe == null)
+        {
+            CompatGradeBadge.Background = new SolidColorBrush(Color.FromRgb(100, 116, 139));
+            CompatGradeBadgeText.Text = "待选择";
+            CompatBannerBorder.Background = new SolidColorBrush(Color.FromRgb(248, 250, 252));
+            CompatBannerBorder.BorderBrush = new SolidColorBrush(Color.FromRgb(203, 213, 225));
+            CompatBannerText.Foreground = new SolidColorBrush(Color.FromRgb(71, 85, 105));
+            CompatBannerText.Text = "请选择目标 WOP 配方或载入 .wtpack 补丁包以自动评价版本兼容性。";
+            _lastCompatReport = null;
+            return;
+        }
+
+        try
+        {
+            string packPath = PackPathBox?.Text.Trim() ?? "";
+            string packPwd = GetSynthPackPassword();
+            using IObjectProvider provider = !string.IsNullOrEmpty(packPath) && WtPackVolumeResolver.Exists(packPath)
+                ? WtPackReader.Open(packPath, packPwd)
+                : NullObjectProvider.Instance;
+
+            var report = CompatibilityEvaluator.EvaluateQuick(
+                CollectEffectiveCompatClientDirs(),
+                recipe,
+                provider,
+                requestedSynthReuseMode: ReadReuseModeFromCombo(SynthReuseModeCombo),
+                includeOptionalInfantry: IncludeInfantryCheck?.IsChecked == true);
+
+            UpdateCompatibilityBanner(report);
+        }
+        catch (WtPackPasswordException pex)
+        {
+            CompatGradeBadge.Background = new SolidColorBrush(Color.FromRgb(217, 119, 6));
+            CompatGradeBadgeText.Text = pex.PasswordWasEmpty ? "需要密码" : "密码错误";
+            CompatBannerBorder.Background = new SolidColorBrush(Color.FromRgb(255, 251, 235));
+            CompatBannerBorder.BorderBrush = new SolidColorBrush(Color.FromRgb(252, 211, 77));
+            CompatBannerText.Foreground = new SolidColorBrush(Color.FromRgb(146, 64, 14));
+            CompatBannerText.Text = pex.Message;
+        }
+        catch (Exception ex)
+        {
+            CompatGradeBadge.Background = new SolidColorBrush(Color.FromRgb(100, 116, 139));
+            CompatGradeBadgeText.Text = "评估失败";
+            CompatBannerText.Text = $"快速兼容性预估异常：{ex.Message}";
+        }
+    }
+
+    private void UpdateCompatibilityBanner(CompatibilityReport report)
+    {
+        _lastCompatReport = report;
+        string tag = report.EvaluationMode == CompatibilityEvaluationMode.ExactFileScan ? "实测" : "预估";
+        CompatGradeBadge.Background = CompatibilityReportWindow.GetGradeBrush(report.Grade);
+        CompatGradeBadgeText.Text = $"{report.Grade} 级 · {report.Score}分 ({tag})";
+        CompatBannerText.Text = report.BannerSummary;
+
+        switch (report.Grade)
+        {
+            case CompatibilityGrade.S:
+                CompatBannerBorder.Background = new SolidColorBrush(Color.FromRgb(240, 253, 244));
+                CompatBannerBorder.BorderBrush = new SolidColorBrush(Color.FromRgb(134, 239, 172));
+                CompatBannerText.Foreground = new SolidColorBrush(Color.FromRgb(20, 83, 45));
+                break;
+            case CompatibilityGrade.A:
+                CompatBannerBorder.Background = new SolidColorBrush(Color.FromRgb(240, 249, 255));
+                CompatBannerBorder.BorderBrush = new SolidColorBrush(Color.FromRgb(125, 211, 252));
+                CompatBannerText.Foreground = new SolidColorBrush(Color.FromRgb(12, 74, 110));
+                break;
+            case CompatibilityGrade.B:
+                CompatBannerBorder.Background = new SolidColorBrush(Color.FromRgb(255, 251, 235));
+                CompatBannerBorder.BorderBrush = new SolidColorBrush(Color.FromRgb(252, 211, 77));
+                CompatBannerText.Foreground = new SolidColorBrush(Color.FromRgb(146, 64, 14));
+                break;
+            case CompatibilityGrade.C:
+                CompatBannerBorder.Background = new SolidColorBrush(Color.FromRgb(255, 247, 237));
+                CompatBannerBorder.BorderBrush = new SolidColorBrush(Color.FromRgb(253, 186, 116));
+                CompatBannerText.Foreground = new SolidColorBrush(Color.FromRgb(154, 52, 18));
+                break;
+            default:
+                CompatBannerBorder.Background = new SolidColorBrush(Color.FromRgb(254, 242, 242));
+                CompatBannerBorder.BorderBrush = new SolidColorBrush(Color.FromRgb(252, 165, 165));
+                CompatBannerText.Foreground = new SolidColorBrush(Color.FromRgb(153, 27, 27));
+                break;
+        }
+    }
+
+    private void OnCompatDetailClick(object sender, RoutedEventArgs e)
+    {
+        if (_lastCompatReport == null)
+            RefreshQuickCompatibilityBanner();
+        if (_lastCompatReport == null)
+        {
+            MessageBox.Show("请先选择目标 WOP 配方或补丁包。", "提示", MessageBoxButton.OK, MessageBoxImage.Information);
+            return;
+        }
+
+        var dlg = new CompatibilityReportWindow(_lastCompatReport, () => RunExactCompatEvaluationAsync(openDialogWhenDone: false))
+        {
+            Owner = this
+        };
+        dlg.ShowDialog();
+        if (dlg.CurrentReport != null)
+            UpdateCompatibilityBanner(dlg.CurrentReport);
+    }
+
+    private async void OnCompatExactEvalClick(object sender, RoutedEventArgs e)
+    {
+        await RunExactCompatEvaluationAsync(openDialogWhenDone: true);
+    }
+
+    private async Task<CompatibilityReport?> RunExactCompatEvaluationAsync(bool openDialogWhenDone)
+    {
+        var recipe = (SynthRecipeCombo.SelectedItem as RecipeChoice)?.Recipe;
+        if (recipe == null)
+        {
+            MessageBox.Show("请先选择或导入目标 WOP 配方 / 补丁包。", "提示", MessageBoxButton.OK, MessageBoxImage.Warning);
+            return null;
+        }
+
+        string packPath = PackPathBox.Text.Trim();
+        string packPwd = GetSynthPackPassword();
+        ReuseMode reuseMode = ReadReuseModeFromCombo(SynthReuseModeCombo);
+        bool includeInf = IncludeInfantryCheck.IsChecked == true;
+        int maxParallel = ReadParallelism(SynthParallelCombo);
+        var clientDirs = CollectEffectiveCompatClientDirs();
+
+        SetBusy(true);
+        _cts = new CancellationTokenSource();
+        var sw = Stopwatch.StartNew();
+        var progress = CreateUiProgress(sw);
+
+        try
+        {
+            using IObjectProvider provider = !string.IsNullOrEmpty(packPath) && WtPackVolumeResolver.Exists(packPath)
+                ? WtPackReader.Open(packPath, packPwd)
+                : NullObjectProvider.Instance;
+
+            if (recipe == null)
+                throw new InvalidOperationException("请先选择或导入目标 WOP 配方 / 补丁包。");
+
+            var donorPool = new DonorPool();
+            string cacheFile = Path.Combine(Path.GetTempPath(), "wtsynth_donor_cache.json");
+            foreach (string d in clientDirs)
+            {
+                Log($"[兼容性实测] 正在扫描本地客户端: {d}");
+                await donorPool.AddDonorDirectoryAsync(d, cacheFilePath: cacheFile, maxParallelism: maxParallel, progress: progress, ct: _cts.Token);
+            }
+
+            var report = await Task.Run(() => CompatibilityEvaluator.EvaluateExact(
+                donorPool,
+                recipe,
+                provider,
+                requestedSynthReuseMode: reuseMode,
+                includeOptionalInfantry: includeInf), _cts.Token);
+
+            UpdateCompatibilityBanner(report);
+            Log($"[兼容性实测完成 · {sw.Elapsed.TotalSeconds:F1}s] {report.BannerSummary}");
+            foreach (string rec in report.Recommendations)
+                Log($"  [建议] {rec}");
+
+            if (openDialogWhenDone)
+            {
+                sw.Stop();
+                SetBusy(false);
+                var dlg = new CompatibilityReportWindow(report, () => RunExactCompatEvaluationAsync(openDialogWhenDone: false))
+                {
+                    Owner = this
+                };
+                dlg.ShowDialog();
+                if (dlg.CurrentReport != null)
+                    UpdateCompatibilityBanner(dlg.CurrentReport);
+            }
+            return report;
+        }
+        catch (OperationCanceledException)
+        {
+            Log("兼容性实测已取消。");
+            return null;
+        }
+        catch (Exception ex)
+        {
+            Log($"[错误] 兼容性实测失败: {ex.Message}");
+            MessageBox.Show($"兼容性实测失败：{ex.Message}", "错误", MessageBoxButton.OK, MessageBoxImage.Error);
+            return null;
+        }
+        finally
+        {
+            sw.Stop();
+            SetBusy(false);
+        }
     }
 
     private static CompressionLevel ReadCompressionLevel(ComboBox combo)
@@ -682,6 +1126,7 @@ public partial class MainWindow : Window
             return false;
         }
 
+        string packPwd = GetSynthPackPassword();
         SetBusy(true);
         _cts = new CancellationTokenSource();
         var sw = Stopwatch.StartNew();
@@ -693,6 +1138,7 @@ public partial class MainWindow : Window
                 wopDir,
                 packPath,
                 includeOptionalInfantry: IncludeInfantryCheck.IsChecked == true,
+                packPassword: packPwd,
                 previousSelection: _synthDiffSelection,
                 keepPatternText: SynthKeepPatternBox.Text,
                 keepAllDeleted: SynthKeepDeletedCheck.IsChecked == true,
@@ -758,8 +1204,10 @@ public partial class MainWindow : Window
 
     private async Task RunPlanOrSynthesizeAsync(bool execute, ISet<string>? onlyPaths = null, string? overrideTarget = null, RecipeDocument? overrideRecipe = null)
     {
+        string packPath = PackPathBox.Text.Trim();
+        string packPwd = GetSynthPackPassword();
         var recipe = overrideRecipe ?? (SynthRecipeCombo.SelectedItem as RecipeChoice)?.Recipe;
-        if (recipe == null)
+        if (recipe == null && (string.IsNullOrWhiteSpace(packPath) || !WtPackVolumeResolver.Exists(packPath)))
         {
             MessageBox.Show("请先选择或导入目标 WOP 配方 / 补丁包。", "提示", MessageBoxButton.OK, MessageBoxImage.Warning);
             return;
@@ -771,7 +1219,6 @@ public partial class MainWindow : Window
             return;
         }
 
-        string packPath = PackPathBox.Text.Trim();
         // If user checked "执行前弹出差异文件复选窗口" and hasn't reviewed yet, open the diff dialog before executing
         if (execute && onlyPaths == null && SynthEnableDiffReviewCheck?.IsChecked == true && _synthDiffSelection == null)
         {
@@ -801,8 +1248,25 @@ public partial class MainWindow : Window
         try
         {
             using IObjectProvider provider = !string.IsNullOrEmpty(packPath) && WtPackVolumeResolver.Exists(packPath)
-                ? WtPackReader.Open(packPath)
+                ? WtPackReader.Open(packPath, packPwd)
                 : NullObjectProvider.Instance;
+
+            if (provider is WtPackReader openedPack)
+            {
+                var embedded = openedPack.GetEmbeddedRecipes();
+                if (recipe == null && embedded.Count > 0)
+                {
+                    recipe = embedded[0];
+                    var existingChoice = _recipes.FirstOrDefault(x => x.Recipe.RecipeId == recipe.RecipeId && x.Recipe.WopVersion == recipe.WopVersion && x.SourceTag == "补丁包内嵌");
+                    if (existingChoice == null)
+                    {
+                        existingChoice = new RecipeChoice { Recipe = recipe, SourceTag = "补丁包内嵌" };
+                        _recipes.Insert(0, existingChoice);
+                        BuiltinCountBadge.Text = $"已加载 SHA 表: {_recipes.Count} 份";
+                    }
+                    SynthRecipeCombo.SelectedItem = existingChoice;
+                }
+            }
 
             // Seamless WOP Upgrade / Downgrade path right inside Tab 1!
             if (onlyPaths == null && provider is WtPackReader deltaReader && deltaReader.PackKind == PackKind.WopDeltaPatch)
@@ -895,12 +1359,27 @@ public partial class MainWindow : Window
                 return;
             }
 
+            if (recipe == null)
+                throw new InvalidOperationException("请先选择或导入目标 WOP 配方 / 补丁包。");
+
             var donorPool = new DonorPool();
-            string cacheFile = Path.Combine(Path.GetTempPath(), "wtsynth_donor_cache.json");
-            foreach (string d in donors)
+            bool skipDonorScan = reuseMode == ReuseMode.AbsoluteCompatibilityStandalone
+                && provider is WtPackReader absReader
+                && absReader.PackReuseMode == ReuseMode.AbsoluteCompatibilityStandalone
+                && onlyPaths == null;
+
+            if (skipDonorScan)
             {
-                Log($"正在扫描素材目录: {d}");
-                await donorPool.AddDonorDirectoryAsync(d, cacheFilePath: cacheFile, maxParallelism: maxParallel, progress: progress, ct: _cts.Token);
+                Log("绝对兼容性模式：检测到独立全量补丁包，跳过联机版扫描，将全部必需文件直接独立释放。");
+            }
+            else
+            {
+                string cacheFile = Path.Combine(Path.GetTempPath(), "wtsynth_donor_cache.json");
+                foreach (string d in donors)
+                {
+                    Log($"正在扫描素材目录: {d}");
+                    await donorPool.AddDonorDirectoryAsync(d, cacheFilePath: cacheFile, maxParallelism: maxParallel, progress: progress, ct: _cts.Token);
+                }
             }
 
             var plan = await Task.Run(() => Synthesizer.BuildPlan(
@@ -912,9 +1391,13 @@ public partial class MainWindow : Window
                 onlyPaths: onlyPaths,
                 diffSelection: synthDiffSelection), _cts.Token);
 
-            string modeName = reuseMode == ReuseMode.BetterCompatibilityModelsOnly ? "更好兼容性(仅复用建模)" : "更小体积(全复用)";
+            var exactCompat = await Task.Run(() => CompatibilityEvaluator.EvaluateExact(
+                donorPool, recipe, provider, reuseMode, includeInf), _cts.Token);
+            UpdateCompatibilityBanner(exactCompat);
+
+            string modeName = Classification.GetReuseModeDisplayName(reuseMode);
             string fallbackNote = plan.CompatFallbackToDonorCount > 0
-                ? $" | 注：{plan.CompatFallbackToDonorCount} 个非建模文件因补丁包未收录已回退复用在线版"
+                ? $" | 注：{plan.CompatFallbackToDonorCount} 个文件因补丁包未收录已回退复用在线版"
                 : "";
 
             string summary =
@@ -981,6 +1464,11 @@ public partial class MainWindow : Window
         {
             Log("操作已由用户取消。");
         }
+        catch (WtPackPasswordException pex)
+        {
+            Log($"[密码错误] {pex.Message}");
+            MessageBox.Show(pex.Message, "密码错误", MessageBoxButton.OK, MessageBoxImage.Error);
+        }
         catch (Exception ex)
         {
             Log($"[错误] {ex.Message}");
@@ -1009,7 +1497,7 @@ public partial class MainWindow : Window
             _packCachedSources = null;
             if (string.IsNullOrWhiteSpace(PackOutputPathBox.Text))
             {
-                string modeSuffix = ReadReuseModeFromCombo(PackReuseModeCombo) == ReuseMode.BetterCompatibilityModelsOnly ? "compat" : "smaller";
+                string modeSuffix = Classification.GetReuseModeFileSuffix(ReadReuseModeFromCombo(PackReuseModeCombo));
                 PackOutputPathBox.Text = Path.Combine(AppContext.BaseDirectory, $"wop_pack_{modeSuffix}.wtpack");
             }
             PackLog($"已添加 WOP 源目录: {dlg.FolderName}");
@@ -1068,7 +1556,7 @@ public partial class MainWindow : Window
 
     private void OnPackBrowseOutput(object sender, RoutedEventArgs e)
     {
-        string modeSuffix = ReadReuseModeFromCombo(PackReuseModeCombo) == ReuseMode.BetterCompatibilityModelsOnly ? "compat" : "smaller";
+        string modeSuffix = Classification.GetReuseModeFileSuffix(ReadReuseModeFromCombo(PackReuseModeCombo));
         var dlg = new SaveFileDialog
         {
             Title = "保存 .wtpack 离线补丁包",
@@ -1204,7 +1692,15 @@ public partial class MainWindow : Window
         string existingRecipePath = PackExistingRecipeBox.Text.Trim();
         string customVer = PackCustomVersionBox.Text.Trim();
         string customDesc = PackCustomDescBox.Text.Trim();
+        string packPassword = GetPackCreatePassword();
         var diffSelection = BuildPackDiffSelection();
+
+        string? existingRecipePwd = null;
+        if (_packWops.Count == 1 && !string.IsNullOrEmpty(existingRecipePath) && File.Exists(existingRecipePath))
+        {
+            if (!TryPromptPasswordIfPackEncrypted(existingRecipePath, "复用已有配方包", out existingRecipePwd))
+                return;
+        }
 
         long maxVolumeBytes;
         try
@@ -1250,7 +1746,7 @@ public partial class MainWindow : Window
                     if (wopDirs.Count == 1 && !string.IsNullOrEmpty(existingRecipePath) && File.Exists(existingRecipePath))
                     {
                         PackLog($"正在加载已有配方: {existingRecipePath}");
-                        recipe = await Task.Run(() => RecipeSerializer.LoadAny(existingRecipePath), _cts.Token);
+                        recipe = await Task.Run(() => RecipeSerializer.LoadAny(existingRecipePath, existingRecipePwd), _cts.Token);
                     }
                     else
                     {
@@ -1273,21 +1769,29 @@ public partial class MainWindow : Window
             }
 
             var onlinePools = new List<DonorPool>();
-            string cacheDir = Path.Combine(Path.GetTempPath(), "wtsynth_pack_cache");
-            for (int i = 0; i < onlineDirs.Count; i++)
+            if (reuseMode == ReuseMode.AbsoluteCompatibilityStandalone)
             {
-                PackLog($"正在扫描参考联机版 #{i + 1}: {onlineDirs[i]}");
-                var pool = new DonorPool();
-                string? cachePath = ignoreCache ? null : Path.Combine(cacheDir, $"online_{i}.json");
-                await pool.AddDonorDirectoryAsync(onlineDirs[i], cacheFilePath: cachePath, maxParallelism: maxParallel, progress: progress, ct: _cts.Token);
-                onlinePools.Add(pool);
+                PackLog("绝对兼容性模式：跳过联机版比对扫描，将全部必需文件（含 3D 建模与高清贴图）独立打入 .wtpack，实现跨任意大版本 100% 兼容。");
+            }
+            else
+            {
+                string cacheDir = Path.Combine(Path.GetTempPath(), "wtsynth_pack_cache");
+                for (int i = 0; i < onlineDirs.Count; i++)
+                {
+                    PackLog($"正在扫描参考联机版 #{i + 1}: {onlineDirs[i]}");
+                    var pool = new DonorPool();
+                    string? cachePath = ignoreCache ? null : Path.Combine(cacheDir, $"online_{i}.json");
+                    await pool.AddDonorDirectoryAsync(onlineDirs[i], cacheFilePath: cachePath, maxParallelism: maxParallel, progress: progress, ct: _cts.Token);
+                    onlinePools.Add(pool);
+                }
             }
 
-            string modeLabel = reuseMode == ReuseMode.BetterCompatibilityModelsOnly ? "更好兼容性(仅跳过完全一致建模)" : "更小体积(跳过全部一致文件)";
+            string modeLabel = Classification.GetReuseModeDisplayName(reuseMode);
             string splitNote = maxVolumeBytes > 0 ? $", 分卷上限={Hashing.FormatBytes(maxVolumeBytes)}" : ", 单文件";
+            string pwdNote = !string.IsNullOrEmpty(packPassword) ? ", 已启用密码保护(AES-256)" : ", 无密码";
             if (diffSelection != null)
                 PackLog($"已应用高级差异定制: {diffSelection.FormatSummary(DiffScanContext.OnlinePackCreation)}");
-            PackLog($"开始打包 .wtpack [{modeLabel}, 压缩={level}{splitNote}, 含步兵={includeInfantry}] -> {outPath}");
+            PackLog($"开始打包 .wtpack [{modeLabel}, 压缩={level}{splitNote}{pwdNote}, 含步兵={includeInfantry}] -> {outPath}");
 
             var res = await Packager.BuildPackageAsync(
                 wopSources,
@@ -1298,6 +1802,7 @@ public partial class MainWindow : Window
                 compressionLevel: level,
                 description: string.IsNullOrWhiteSpace(customDesc) ? null : customDesc,
                 maxVolumeBytes: maxVolumeBytes,
+                password: string.IsNullOrEmpty(packPassword) ? null : packPassword,
                 diffSelection: diffSelection,
                 progress: progress,
                 ct: _cts.Token);
@@ -1317,18 +1822,20 @@ public partial class MainWindow : Window
             }
 
             string volSummary = res.VolumeCount > 1 ? $"共 {res.VolumeCount} 个分卷" : "单文件";
+            string encSummary = res.IsEncrypted ? "已加密 (AES-256 密码保护)" : "无密码";
             string excludedNote = res.ExcludedByUserCount > 0 ? $"\n高级排除：{res.ExcludedByUserCount} 个差异文件 ({Hashing.FormatBytes(res.ExcludedByUserBytes)})" : "";
-            PackLog($"打包完成！耗时 {res.ElapsedSeconds}s | 输出: {res.OutputPath} ({volSummary}, 总计 {Hashing.FormatBytes(res.FinalPackageBytes)}, {res.PackedUniqueObjects} 对象)" +
+            PackLog($"打包完成！耗时 {res.ElapsedSeconds}s | 输出: {res.OutputPath} ({volSummary}, {encSummary}, 总计 {Hashing.FormatBytes(res.FinalPackageBytes)}, {res.PackedUniqueObjects} 对象)" +
                 (res.ExcludedByUserCount > 0 ? $" | 已排除 {res.ExcludedByUserCount} 个差异文件" : ""));
             if (res.VolumeCount > 1)
             {
                 foreach (string v in res.OutputVolumePaths)
                     PackLog($"  [分卷] {Path.GetFileName(v)} ({Hashing.FormatBytes(new FileInfo(v).Length)})");
             }
-            LoadPackIntoSynthTab(res.OutputPath);
+            ClearPassword(SynthPackPasswordBox, SynthPackPasswordPlainBox);
+            LoadPackIntoSynthTab(res.OutputPath, isExplicitVerify: false);
 
             MessageBox.Show(
-                $"在线合成补丁包制作完成！（耗时 {res.ElapsedSeconds} 秒）\n\n目标版本：{wopSources[0].Recipe.WopVersion}\n策略：{modeLabel}\n输出形式：{volSummary}\n最终体积：{Hashing.FormatBytes(res.FinalPackageBytes)}\n去重对象：{res.PackedUniqueObjects} 个{excludedNote}\n入口路径：{res.OutputPath}\n已自动载入“一键合成/复写”标签页。",
+                $"在线合成补丁包制作完成！（耗时 {res.ElapsedSeconds} 秒）\n\n目标版本：{wopSources[0].Recipe.WopVersion}\n策略：{modeLabel}\n密码保护：{encSummary}\n输出形式：{volSummary}\n最终体积：{Hashing.FormatBytes(res.FinalPackageBytes)}\n去重对象：{res.PackedUniqueObjects} 个{excludedNote}\n入口路径：{res.OutputPath}\n已自动载入“一键合成/复写”标签页。",
                 "打包成功", MessageBoxButton.OK, MessageBoxImage.Information);
         }
         catch (OperationCanceledException)
@@ -1437,6 +1944,11 @@ public partial class MainWindow : Window
         string dstRec = DeltaToRecipeBox.Text.Trim();
         int maxParallel = ReadParallelism(DeltaParallelCombo);
 
+        if (!TryPromptPasswordIfPackEncrypted(fromPath, "源 WOP 补丁包", out string? srcPwd))
+            return false;
+        if (!TryPromptPasswordIfPackEncrypted(toPath, "目标 WOP 补丁包", out string? dstPwd))
+            return false;
+
         SetBusy(true);
         _cts = new CancellationTokenSource();
         var sw = Stopwatch.StartNew();
@@ -1452,6 +1964,8 @@ public partial class MainWindow : Window
                 includePersonalSaves: includePersonalSaves,
                 sourceRecipeOverridePath: string.IsNullOrWhiteSpace(srcRec) ? null : srcRec,
                 targetRecipeOverridePath: string.IsNullOrWhiteSpace(dstRec) ? null : dstRec,
+                sourcePassword: srcPwd,
+                targetPassword: dstPwd,
                 previousSelection: _deltaDiffSelection,
                 excludePatternText: DeltaExcludePatternBox.Text,
                 keepAllDeleted: keepDeleted,
@@ -1540,6 +2054,7 @@ public partial class MainWindow : Window
 
         string customVer = DeltaCustomVersionBox.Text.Trim();
         string desc = DeltaDescBox.Text.Trim();
+        string deltaPassword = GetDeltaCreatePassword();
         bool includeInf = DeltaIncludeInfantryCheck.IsChecked == true;
         bool exportRecipe = DeltaExportRecipeCheck.IsChecked == true;
         bool includePersonalSaves = DeltaIncludePersonalSavesCheck.IsChecked == true;
@@ -1565,6 +2080,12 @@ public partial class MainWindow : Window
         RecipeDocument? preSrc = _deltaCachedSrcKey == srcKey ? _deltaCachedSrcRecipe : null;
         RecipeDocument? preDst = _deltaCachedDstKey == dstKey ? _deltaCachedDstRecipe : null;
 
+        string? srcPwd = null;
+        if (preSrc == null && !TryPromptPasswordIfPackEncrypted(fromPath, "源 WOP 补丁包", out srcPwd))
+            return;
+        if (!TryPromptPasswordIfPackEncrypted(toPath, "目标 WOP 补丁包", out string? dstPwd))
+            return;
+
         SetBusy(true);
         _cts = new CancellationTokenSource();
         var sw = System.Diagnostics.Stopwatch.StartNew();
@@ -1575,6 +2096,7 @@ public partial class MainWindow : Window
             PackLog($"开始生成 WOP 升级/降级差分包...");
             PackLog($"  源 WOP  : {fromPath}");
             PackLog($"  目标 WOP: {toPath}");
+            PackLog($"  密码保护: {(!string.IsNullOrEmpty(deltaPassword) ? "已启用 (AES-256)" : "无密码")}");
             if (maxVolumeBytes > 0)
                 PackLog($"  分卷上限: {Hashing.FormatBytes(maxVolumeBytes)}");
             if (diffSelection != null)
@@ -1591,6 +2113,9 @@ public partial class MainWindow : Window
                 includeOptionalInfantry: includeInf,
                 compressionLevel: level,
                 maxVolumeBytes: maxVolumeBytes,
+                password: string.IsNullOrEmpty(deltaPassword) ? null : deltaPassword,
+                sourcePassword: srcPwd,
+                targetPassword: dstPwd,
                 includePersonalSaves: includePersonalSaves,
                 diffSelection: diffSelection,
                 preloadedSourceRecipe: preSrc,
@@ -1601,7 +2126,7 @@ public partial class MainWindow : Window
 
             if (exportRecipe)
             {
-                using var reader = WtPackReader.Open(res.OutputPath);
+                using var reader = WtPackReader.Open(res.OutputPath, deltaPassword);
                 var targetRecipe = reader.GetEmbeddedRecipes().FirstOrDefault();
                 if (targetRecipe != null)
                 {
@@ -1615,11 +2140,13 @@ public partial class MainWindow : Window
             }
 
             string volSummary = res.VolumeCount > 1 ? $"共 {res.VolumeCount} 个分卷" : "单文件";
+            string encSummary = res.IsEncrypted ? "已加密 (AES-256 密码保护)" : "无密码";
             string customDiffNote = (res.ExcludedByUserCount > 0 || res.KeptDeletedCount > 0)
                 ? $"\n高级差异定制：排除新增/修改 {res.ExcludedByUserCount} 个 | 保留废弃旧文件 {res.KeptDeletedCount} 个"
                 : "";
             PackLog($"升级/降级包制作完成！({res.ElapsedSeconds}s)");
             PackLog($"  版本变迁: {res.SourceWopVersion} -> {res.TargetWopVersion}");
+            PackLog($"  密码保护: {encSummary}");
             PackLog($"  未变复用: {res.UnchangedCount} 文件 ({Hashing.FormatBytes(res.UnchangedBytes)})");
             PackLog($"  新增/修改: +{res.AddedCount} / ~{res.ModifiedCount} 文件 | 需清理旧文件: -{res.DeletedCount}");
             if (res.ExcludedByUserCount > 0 || res.KeptDeletedCount > 0)
@@ -1633,12 +2160,14 @@ public partial class MainWindow : Window
             if (res.UnbackedTargetDiffCount > 0)
                 PackLog($"  提示: 有 {res.UnbackedTargetDiffCount} 个差异资产未含在目标 .wtpack 中（来自联机版），更迭时请开启联机版兜底。");
 
-            // Auto-fill both Tab 1 (Unified Synthesize/Upgrade) and Sub-tab 3
-            LoadPackIntoSynthTab(res.OutputPath);
-            LoadDeltaPackIntoMigrateTab(res.OutputPath);
+            // Auto-fill both Tab 1 (Unified Synthesize/Upgrade) and Sub-tab 3 (clearing password fields so user must enter password to unlock)
+            ClearPassword(SynthPackPasswordBox, SynthPackPasswordPlainBox);
+            ClearPassword(MigratePatchPasswordBox, MigratePatchPasswordPlainBox);
+            LoadPackIntoSynthTab(res.OutputPath, isExplicitVerify: false);
+            LoadDeltaPackIntoMigrateTab(res.OutputPath, isExplicitVerify: false);
 
             MessageBox.Show(
-                $"升级 / 降级差分包生成完成！（耗时 {res.ElapsedSeconds} 秒）\n\n版本变更：{res.SourceWopVersion} → {res.TargetWopVersion}\n新增：{res.AddedCount} 文件 | 修改：{res.ModifiedCount} 文件 | 清理旧文件：{res.DeletedCount} 个{customDiffNote}\n输出形式：{volSummary}\n最终体积：{Hashing.FormatBytes(res.FinalPackageBytes)}\n输出路径：{res.OutputPath}",
+                $"升级 / 降级差分包生成完成！（耗时 {res.ElapsedSeconds} 秒）\n\n版本变更：{res.SourceWopVersion} → {res.TargetWopVersion}\n密码保护：{encSummary}\n新增：{res.AddedCount} 文件 | 修改：{res.ModifiedCount} 文件 | 清理旧文件：{res.DeletedCount} 个{customDiffNote}\n输出形式：{volSummary}\n最终体积：{Hashing.FormatBytes(res.FinalPackageBytes)}\n输出路径：{res.OutputPath}",
                 "差分包制作成功", MessageBoxButton.OK, MessageBoxImage.Information);
         }
         catch (OperationCanceledException)
@@ -1668,24 +2197,44 @@ public partial class MainWindow : Window
     private void OnMigrateBrowsePatch(object sender, RoutedEventArgs e)
     {
         var dlg = new OpenFileDialog { Title = "选择 WOP 升级/降级 .wtpack 或分卷 (.wtpack.001)", Filter = WtPackOpenFilter };
-        if (dlg.ShowDialog() == true) LoadDeltaPackIntoMigrateTab(dlg.FileName);
+        if (dlg.ShowDialog() == true) LoadDeltaPackIntoMigrateTab(dlg.FileName, isExplicitVerify: false);
     }
 
-    private void LoadDeltaPackIntoMigrateTab(string patchPath)
+    private void LoadDeltaPackIntoMigrateTab(string patchPath, bool isExplicitVerify = false)
     {
         MigratePatchBox.Text = patchPath;
+        string pwd = GetMigratePatchPassword();
         try
         {
-            using var reader = WtPackReader.Open(patchPath);
+            using var reader = WtPackReader.Open(patchPath, pwd);
             var targetRecipe = reader.GetEmbeddedRecipes().FirstOrDefault();
             string srcVer = reader.SourceWopVersion ?? "任意兼容版本";
             string dstVer = targetRecipe?.WopVersion ?? "未知目标版本";
+            string lockTag = reader.IsEncrypted ? "🔒 " : "";
             string kind = reader.PackKind == PackKind.WopDeltaPatch ? "WOP 升级/降级差分包" : "WOP 完整合成包(同样可用于更迭)";
             string volInfo = reader.IsMultiVolume ? $" · {reader.VolumeCount} 分卷" : "";
             MigratePatchInfoText.Text =
-                $"[{kind}{volInfo}] 版本变迁：{srcVer} → {dstVer} | 大小：{Hashing.FormatBytes(reader.PackageFileSize)} | " +
+                $"[{lockTag}{kind}{volInfo}] 版本变迁：{srcVer} → {dstVer} | 大小：{Hashing.FormatBytes(reader.PackageFileSize)} | " +
                 $"含 {reader.ObjectCount} 个对象 | 需清理旧文件：{reader.DeletedPaths.Count} 个" +
                 (!string.IsNullOrWhiteSpace(reader.Description) ? $"\n说明：{reader.Description}" : "");
+            if (isExplicitVerify)
+                PackLog($"[验证成功] 已解锁并载入升级/降级包：{Path.GetFileName(patchPath)} ({srcVer} -> {dstVer})");
+        }
+        catch (WtPackPasswordException pex)
+        {
+            if (!isExplicitVerify && pex.PasswordWasEmpty && pex.IsPackEncrypted)
+            {
+                MigratePatchInfoText.Text = $"🔒 检测到加密升级/降级包（{Path.GetFileName(patchPath)}），请在上方“升级 / 降级包密码”框中输入密码后点击“验证 / 载入”或直接执行（不输入默认为空密码将报错）。";
+                PackLog($"[提示] 检测到加密升级/降级包 {Path.GetFileName(patchPath)}，请输入密码后使用。");
+                if (MigrateShowPwdCheck?.IsChecked == true) MigratePatchPasswordPlainBox?.Focus();
+                else MigratePatchPasswordBox?.Focus();
+            }
+            else
+            {
+                MigratePatchInfoText.Text = $"🔒 {pex.Message}";
+                PackLog($"[密码错误] {pex.Message}");
+                MessageBox.Show(pex.Message, "密码错误", MessageBoxButton.OK, MessageBoxImage.Error);
+            }
         }
         catch (Exception ex)
         {
@@ -1793,6 +2342,7 @@ public partial class MainWindow : Window
             return false;
         }
 
+        string patchPwd = GetMigratePatchPassword();
         SetBusy(true);
         _cts = new CancellationTokenSource();
         var sw = Stopwatch.StartNew();
@@ -1805,6 +2355,7 @@ public partial class MainWindow : Window
                 currentWop,
                 patchPath,
                 includeOptionalInfantry: MigrateIncludeInfantryCheck.IsChecked == true,
+                packPassword: patchPwd,
                 previousSelection: _migrateDiffSelection,
                 keepPatternText: MigrateKeepPatternBox.Text,
                 keepAllDeleted: MigrateKeepDeletedCheck.IsChecked == true,
@@ -1914,6 +2465,7 @@ public partial class MainWindow : Window
         var diffSelection = BuildMigrateDiffSelection();
         var extraDonors = useOnlineFallback ? _donors.ToList() : new List<string>();
 
+        string patchPwd = GetMigratePatchPassword();
         SetBusy(true);
         _cts = new CancellationTokenSource();
         var sw = System.Diagnostics.Stopwatch.StartNew();
@@ -1921,7 +2473,7 @@ public partial class MainWindow : Window
 
         try
         {
-            using var deltaPack = WtPackReader.Open(patchPath);
+            using var deltaPack = WtPackReader.Open(patchPath, patchPwd);
             var pool = new DonorPool();
             PackLog($"正在扫描当前 WOP 目录: {currentWop}");
             await pool.AddDonorDirectoryAsync(currentWop, label: "current_wop", maxParallelism: maxParallel, progress: progress, ct: _cts.Token);
@@ -2021,6 +2573,11 @@ public partial class MainWindow : Window
         {
             PackLog("版本更迭已取消。");
         }
+        catch (WtPackPasswordException pex)
+        {
+            PackLog($"[密码错误] {pex.Message}");
+            MessageBox.Show(pex.Message, "密码错误", MessageBoxButton.OK, MessageBoxImage.Error);
+        }
         catch (Exception ex)
         {
             PackLog($"[错误] {ex.Message}");
@@ -2053,18 +2610,27 @@ public partial class MainWindow : Window
 
         try
         {
-            using var reader = WtPackReader.Open(dlg.FileName);
-            string ver = reader.GetEmbeddedRecipes().FirstOrDefault()?.WopVersion ?? "未知版本";
-            string kind = reader.BackingKind switch
+            var header = WtPackReader.Probe(dlg.FileName);
+            string kind = header.SourceDescriptor.BackingKind switch
             {
-                WtPackBackingKind.SplitVolumes => $"多卷分卷包（共 {reader.VolumeCount} 卷）",
-                WtPackBackingKind.ZipStoreEntry => $"ZIP 仅存储包（{reader.VolumeCount} 卷，内含 {reader.SourceDescriptor.InnerZipEntryName}）",
+                WtPackBackingKind.SplitVolumes => $"多卷分卷包（共 {header.SourceDescriptor.VolumeCount} 卷）",
+                WtPackBackingKind.ZipStoreEntry => $"ZIP 仅存储包（{header.SourceDescriptor.VolumeCount} 卷，内含 {header.SourceDescriptor.InnerZipEntryName}）",
                 _ => "单文件 .wtpack"
             };
-            VolumeInfoText.Text = $"已识别：{kind} | WOP 版本：{ver} | 逻辑总大小：{Hashing.FormatBytes(reader.PackageFileSize)} | 含 {reader.ObjectCount} 个对象";
+
+            if (header.IsEncrypted)
+            {
+                VolumeInfoText.Text = $"已识别：🔒 已加密 {kind} | 逻辑总大小：{Hashing.FormatBytes(header.PackageFileSize)}（支持直接无损拆分/合并，不改变原包密码）";
+            }
+            else
+            {
+                using var reader = WtPackReader.Open(dlg.FileName);
+                string ver = reader.GetEmbeddedRecipes().FirstOrDefault()?.WopVersion ?? "未知版本";
+                VolumeInfoText.Text = $"已识别：{kind} | WOP 版本：{ver} | 逻辑总大小：{Hashing.FormatBytes(reader.PackageFileSize)} | 含 {reader.ObjectCount} 个对象";
+            }
 
             // Suggest sensible default mode & output filename
-            if (reader.IsMultiVolume && reader.BackingKind == WtPackBackingKind.SplitVolumes)
+            if (header.SourceDescriptor.IsMultiVolume && header.SourceDescriptor.BackingKind == WtPackBackingKind.SplitVolumes)
             {
                 VolumeMergeRadio.IsChecked = true;
                 VolumeOutputBox.Text = Path.Combine(dir, $"{stem}_merged.wtpack");
@@ -2471,6 +3037,8 @@ public partial class MainWindow : Window
         if (PackScanDiffsBtn != null) PackScanDiffsBtn.IsEnabled = !busy;
         if (DeltaScanDiffsBtn != null) DeltaScanDiffsBtn.IsEnabled = !busy;
         if (MigrateScanDiffsBtn != null) MigrateScanDiffsBtn.IsEnabled = !busy;
+        if (CompatDetailBtn != null) CompatDetailBtn.IsEnabled = !busy;
+        if (CompatExactBtn != null) CompatExactBtn.IsEnabled = !busy;
         CancelBtn.IsEnabled = busy;
         PackCancelBtn.IsEnabled = busy;
         DeltaCancelBtn.IsEnabled = busy;

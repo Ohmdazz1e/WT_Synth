@@ -1,8 +1,10 @@
+using System.Buffers;
 using System.Buffers.Binary;
 using System.Globalization;
 using System.IO.Compression;
 using System.Text;
 using System.Text.RegularExpressions;
+using Microsoft.Win32.SafeHandles;
 
 namespace WtSynth.Core;
 
@@ -151,6 +153,52 @@ public static class FileSystemHelper
             throw new ArgumentException($"分卷大小不能小于 {Hashing.FormatBytes(MinSplitVolumeBytes)}（当前：{spec}）。");
 
         return bytes;
+    }
+
+    /// <summary>
+    /// Returns available free bytes on the volume containing path, or null for UNC/inaccessible drives.
+    /// </summary>
+    public static long? GetAvailableFreeSpaceBytes(string path)
+    {
+        if (string.IsNullOrWhiteSpace(path)) return null;
+        try
+        {
+            string full = Path.GetFullPath(path);
+            if (full.StartsWith(@"\\", StringComparison.Ordinal))
+                return null;
+            string? root = Path.GetPathRoot(full);
+            if (string.IsNullOrEmpty(root)) return null;
+            var di = new DriveInfo(root);
+            return di.IsReady ? di.AvailableFreeSpace : null;
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    /// <summary>
+    /// Validates that the target volume has enough free disk space (including a modest safety buffer)
+    /// before starting a large write/synthesis/pack operation.
+    /// </summary>
+    public static void EnsureSufficientDiskSpace(string targetPath, long requiredBytes, string operationName = "写入操作")
+    {
+        if (requiredBytes <= 0) return;
+        long? freeBytes = GetAvailableFreeSpaceBytes(targetPath);
+        if (!freeBytes.HasValue) return;
+
+        // Safety buffer: 2% of required bytes clamped between 32 MB and 256 MB (or 0 if requiredBytes < 32 MB)
+        long margin = requiredBytes >= 32L * 1024 * 1024
+            ? Math.Clamp(requiredBytes / 50, 32L * 1024 * 1024, 256L * 1024 * 1024)
+            : 0;
+        long needed = requiredBytes + margin;
+
+        if (freeBytes.Value < needed)
+        {
+            string drive = Path.GetPathRoot(Path.GetFullPath(targetPath)) ?? targetPath;
+            throw new IOException(
+                $"目标磁盘 ({drive}) 可用空间不足，无法执行{operationName}：需要约 {Hashing.FormatBytes(needed)}（含安全冗余），当前仅剩 {Hashing.FormatBytes(freeBytes.Value)}。请清理磁盘空间或更换目标路径。");
+        }
     }
 }
 
@@ -808,6 +856,152 @@ public sealed class SegmentedReadStream : Stream
 }
 
 /// <summary>
+/// Lightweight, stateless random-access reader over shared pre-opened SafeFileHandles
+/// using .NET RandomAccess APIs. Enables lock-free multi-threaded extraction from .wtpack
+/// without per-object OS file open/close churn.
+/// </summary>
+internal sealed class RandomAccessSegmentedStream : Stream
+{
+    private readonly IReadOnlyList<VolumeSegment> _segments;
+    private readonly SafeFileHandle[] _handles;
+    private readonly long _windowOffset;
+    private readonly long _logicalLength;
+    private long _pos;
+    private int _lastSegIdx;
+
+    public RandomAccessSegmentedStream(WtPackSourceDescriptor source, SafeFileHandle[] sharedHandles)
+    {
+        _segments = source.Segments;
+        _handles = sharedHandles;
+        _windowOffset = source.WindowOffset;
+        _logicalLength = source.LogicalLength;
+        _lastSegIdx = 0;
+    }
+
+    public override bool CanRead => true;
+    public override bool CanSeek => true;
+    public override bool CanWrite => false;
+    public override long Length => _logicalLength;
+
+    public override long Position
+    {
+        get => _pos;
+        set
+        {
+            if (value < 0 || value > _logicalLength)
+                throw new ArgumentOutOfRangeException(nameof(value));
+            _pos = value;
+        }
+    }
+
+    public override long Seek(long offset, SeekOrigin origin)
+    {
+        long target = origin switch
+        {
+            SeekOrigin.Begin => offset,
+            SeekOrigin.Current => _pos + offset,
+            SeekOrigin.End => _logicalLength + offset,
+            _ => throw new ArgumentOutOfRangeException(nameof(origin))
+        };
+        if (target < 0 || target > _logicalLength)
+            throw new IOException($"Attempted to seek outside logical .wtpack bounds ({target} / {_logicalLength}).");
+        _pos = target;
+        return _pos;
+    }
+
+    public override int Read(byte[] buffer, int offset, int count)
+        => Read(buffer.AsSpan(offset, count));
+
+    public override int Read(Span<byte> buffer)
+    {
+        if (buffer.Length == 0 || _pos >= _logicalLength) return 0;
+
+        int totalRead = 0;
+        while (totalRead < buffer.Length && _pos < _logicalLength)
+        {
+            long rawPos = _windowOffset + _pos;
+            int segIdx = FindSegmentIndex(rawPos);
+            var seg = _segments[segIdx];
+            long segOffset = rawPos - seg.LogicalOffset;
+            long segRemaining = seg.Length - segOffset;
+            long logicalRemaining = _logicalLength - _pos;
+
+            int toRead = (int)Math.Min(buffer.Length - totalRead, Math.Min(segRemaining, logicalRemaining));
+            int n = RandomAccess.Read(_handles[segIdx], buffer.Slice(totalRead, toRead), segOffset);
+            if (n <= 0) break;
+
+            _pos += n;
+            totalRead += n;
+        }
+        return totalRead;
+    }
+
+    public override async ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default)
+    {
+        if (buffer.Length == 0 || _pos >= _logicalLength) return 0;
+
+        int totalRead = 0;
+        while (totalRead < buffer.Length && _pos < _logicalLength)
+        {
+            long rawPos = _windowOffset + _pos;
+            int segIdx = FindSegmentIndex(rawPos);
+            var seg = _segments[segIdx];
+            long segOffset = rawPos - seg.LogicalOffset;
+            long segRemaining = seg.Length - segOffset;
+            long logicalRemaining = _logicalLength - _pos;
+
+            int toRead = (int)Math.Min(buffer.Length - totalRead, Math.Min(segRemaining, logicalRemaining));
+            int n = await RandomAccess.ReadAsync(_handles[segIdx], buffer.Slice(totalRead, toRead), segOffset, cancellationToken);
+            if (n <= 0) break;
+
+            _pos += n;
+            totalRead += n;
+        }
+        return totalRead;
+    }
+
+    private int FindSegmentIndex(long rawPos)
+    {
+        if (_lastSegIdx >= 0 && _lastSegIdx < _segments.Count)
+        {
+            var cur = _segments[_lastSegIdx];
+            if (rawPos >= cur.LogicalOffset && rawPos < cur.LogicalOffset + cur.Length)
+                return _lastSegIdx;
+            if (_lastSegIdx + 1 < _segments.Count)
+            {
+                var next = _segments[_lastSegIdx + 1];
+                if (rawPos >= next.LogicalOffset && rawPos < next.LogicalOffset + next.Length)
+                {
+                    _lastSegIdx++;
+                    return _lastSegIdx;
+                }
+            }
+        }
+
+        int lo = 0, hi = _segments.Count - 1;
+        while (lo <= hi)
+        {
+            int mid = lo + ((hi - lo) >> 1);
+            var seg = _segments[mid];
+            if (rawPos < seg.LogicalOffset)
+                hi = mid - 1;
+            else if (rawPos >= seg.LogicalOffset + seg.Length)
+                lo = mid + 1;
+            else
+            {
+                _lastSegIdx = mid;
+                return mid;
+            }
+        }
+        throw new IOException($"Logical offset {rawPos} falls outside available volume segments.");
+    }
+
+    public override void Flush() { }
+    public override void SetLength(long value) => throw new NotSupportedException();
+    public override void Write(byte[] buffer, int offset, int count) => throw new NotSupportedException();
+}
+
+/// <summary>
 /// Streaming multi-volume writer that strictly caps every output volume file at maxVolumeBytes.
 /// Writes a single file when maxVolumeBytes &lt;= 0, or sequential .001 / .002 / ... volumes when &gt; 0.
 /// </summary>
@@ -824,6 +1018,7 @@ public sealed class SegmentedWriteStream : Stream
     private long _currentVolumeBytes;
     private long _totalBytesWritten;
     private bool _completed;
+    private bool _aborted;
 
     public SegmentedWriteStream(
         string outputPath,
@@ -981,7 +1176,7 @@ public sealed class SegmentedWriteStream : Stream
 
     public void CompleteAndClose()
     {
-        if (_completed) return;
+        if (_completed || _aborted) return;
         _completed = true;
 
         if (_currentStream != null)
@@ -1009,6 +1204,39 @@ public sealed class SegmentedWriteStream : Stream
         }
     }
 
+    /// <summary>
+    /// Closes any active file handle and deletes all incomplete partial output volumes created so far.
+    /// Prevents cancelled/failed pack builds from leaving corrupt half-written archives behind.
+    /// </summary>
+    public void AbortAndCleanup()
+    {
+        if (_completed || _aborted) return;
+        _aborted = true;
+
+        try
+        {
+            _currentStream?.Dispose();
+        }
+        catch { }
+        finally
+        {
+            _currentStream = null;
+        }
+
+        foreach (string volPath in _volumePaths)
+        {
+            try
+            {
+                if (File.Exists(volPath))
+                {
+                    File.SetAttributes(volPath, FileAttributes.Normal);
+                    File.Delete(volPath);
+                }
+            }
+            catch { }
+        }
+    }
+
     public override void Flush() => _currentStream?.Flush();
     public override int Read(byte[] buffer, int offset, int count) => throw new NotSupportedException();
     public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
@@ -1018,7 +1246,17 @@ public sealed class SegmentedWriteStream : Stream
     {
         if (disposing)
         {
-            CompleteAndClose();
+            if (!_completed && !_aborted)
+            {
+                // Uncommitted stream disposed (e.g. cancelled or exception thrown):
+                // clean up incomplete files instead of finalizing a broken package.
+                AbortAndCleanup();
+            }
+            else if (_currentStream != null)
+            {
+                _currentStream.Dispose();
+                _currentStream = null;
+            }
         }
         base.Dispose(disposing);
     }
@@ -1094,6 +1332,7 @@ public static class WtPackVolumeTools
                 expectedOutputBytes = wtEntry.Length;
                 sourceDesc = $"{Path.GetFileName(inDisplay)} -> {wtEntry.FullName}";
                 CheckSingleFileFsLimit(maxFsFile, expectedOutputBytes, outBase);
+                FileSystemHelper.EnsureSufficientDiskSpace(outBase, expectedOutputBytes, "转换/拆分补丁包");
 
                 await using var entryStream = wtEntry.Open();
                 using var writer = new SegmentedWriteStream(outBase, maxVolumeBytes, keepSingleVolumePlainName);
@@ -1104,13 +1343,12 @@ public static class WtPackVolumeTools
             }
             else
             {
-                // Validate input .wtpack magic before copying
-                using (var checkReader = WtPackReader.Open(fullIn))
-                {
-                    expectedOutputBytes = checkReader.PackageFileSize;
-                    sourceDesc = $"{Path.GetFileName(inDisplay)} ({inSegments.Count} 卷)";
-                }
+                // Validate input .wtpack framing before copying (supports both unencrypted v1 & encrypted v2 without requiring password)
+                var headerInfo = WtPackReader.Probe(fullIn);
+                expectedOutputBytes = headerInfo.PackageFileSize;
+                sourceDesc = $"{Path.GetFileName(inDisplay)} ({inSegments.Count} 卷{(headerInfo.IsEncrypted ? ", 已加密" : "")})";
                 CheckSingleFileFsLimit(maxFsFile, expectedOutputBytes, outBase);
+                FileSystemHelper.EnsureSufficientDiskSpace(outBase, expectedOutputBytes, maxVolumeBytes > 0 ? "拆分补丁包" : "合并补丁包");
 
                 using var srcStream = new SegmentedReadStream(rawInDesc, useAsync: true, bufferSize: 1024 * 1024);
                 using var writer = new SegmentedWriteStream(outBase, maxVolumeBytes, keepSingleVolumePlainName);
@@ -1120,8 +1358,8 @@ public static class WtPackVolumeTools
                 outVolumes = writer.OutputVolumePaths.ToList();
             }
 
-            // Self-verify output package header & footer immediately!
-            using var verifyReader = WtPackReader.Open(primaryOut);
+            // Self-verify output package header & footer framing immediately!
+            _ = WtPackReader.Probe(primaryOut);
         }, ct);
 
         sw.Stop();
@@ -1155,22 +1393,29 @@ public static class WtPackVolumeTools
         IProgress<ProgressUpdate>? progress,
         CancellationToken ct)
     {
-        byte[] buf = new byte[1024 * 1024];
-        long totalCopied = 0;
-        long lastReported = 0;
-        int read;
-        while ((read = await source.ReadAsync(buf.AsMemory(0, buf.Length), ct)) > 0)
+        byte[] buf = ArrayPool<byte>.Shared.Rent(1024 * 1024);
+        try
         {
-            await destination.WriteAsync(buf.AsMemory(0, read), ct);
-            totalCopied += read;
-            if (totalCopied - lastReported >= 16 * 1024 * 1024 || (expectedTotalBytes > 0 && totalCopied >= expectedTotalBytes))
+            long totalCopied = 0;
+            long lastReported = 0;
+            int read;
+            while ((read = await source.ReadAsync(buf.AsMemory(0, 1024 * 1024), ct)) > 0)
             {
-                lastReported = totalCopied;
-                int pct = expectedTotalBytes > 0 ? (int)Math.Clamp(totalCopied * 100 / expectedTotalBytes, 0, 100) : 0;
-                progress?.Report(new ProgressUpdate(phase, pct, 100, totalCopied, Math.Max(expectedTotalBytes, totalCopied), label));
+                await destination.WriteAsync(buf.AsMemory(0, read), ct);
+                totalCopied += read;
+                if (totalCopied - lastReported >= 16 * 1024 * 1024 || (expectedTotalBytes > 0 && totalCopied >= expectedTotalBytes))
+                {
+                    lastReported = totalCopied;
+                    int pct = expectedTotalBytes > 0 ? (int)Math.Clamp(totalCopied * 100 / expectedTotalBytes, 0, 100) : 0;
+                    progress?.Report(new ProgressUpdate(phase, pct, 100, totalCopied, Math.Max(expectedTotalBytes, totalCopied), label));
+                }
             }
+            progress?.Report(new ProgressUpdate(phase, 100, 100, totalCopied, Math.Max(expectedTotalBytes, totalCopied), label));
+            return totalCopied;
         }
-        progress?.Report(new ProgressUpdate(phase, 100, 100, totalCopied, Math.Max(expectedTotalBytes, totalCopied), label));
-        return totalCopied;
+        finally
+        {
+            ArrayPool<byte>.Shared.Return(buf);
+        }
     }
 }

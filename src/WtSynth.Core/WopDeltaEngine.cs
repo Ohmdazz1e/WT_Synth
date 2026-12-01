@@ -26,6 +26,7 @@ public sealed class DeltaPackBuildResult
     public long TotalRawPackedBytes { get; set; }
     public long FinalPackageBytes { get; set; }
     public int UnbackedTargetDiffCount { get; set; }
+    public bool IsEncrypted { get; set; }
     public double ElapsedSeconds { get; set; }
 }
 
@@ -125,6 +126,9 @@ public static class WopDeltaEngine
         bool includeOptionalInfantry = false,
         CompressionLevel compressionLevel = CompressionLevel.Fastest,
         long maxVolumeBytes = 0,
+        string? password = null,
+        string? sourcePassword = null,
+        string? targetPassword = null,
         bool includePersonalSaves = false,
         DiffRetentionSelection? diffSelection = null,
         RecipeDocument? preloadedSourceRecipe = null,
@@ -149,14 +153,14 @@ public static class WopDeltaEngine
             }
             else if (!Directory.Exists(sourceInputPath) && WtPackVolumeResolver.IsWtPackOrVolumePath(sourceInputPath) && WtPackVolumeResolver.Exists(sourceInputPath))
             {
-                srcPackReader = WtPackReader.Open(sourceInputPath);
+                srcPackReader = WtPackReader.Open(sourceInputPath, sourcePassword);
                 srcRecipe = srcPackReader.GetEmbeddedRecipes().FirstOrDefault()
                     ?? throw new InvalidDataException($"Source .wtpack contains no embedded recipe: {sourceInputPath}");
             }
             else if (Directory.Exists(sourceInputPath))
             {
                 srcRecipe = !string.IsNullOrEmpty(sourceRecipeOverridePath) && File.Exists(sourceRecipeOverridePath)
-                    ? RecipeSerializer.LoadAny(sourceRecipeOverridePath)
+                    ? RecipeSerializer.LoadAny(sourceRecipeOverridePath, sourcePassword)
                     : await RecipeSerializer.IngestOfflineDirectoryAsync(
                         sourceInputPath,
                         includePersonalSaves: includePersonalSaves,
@@ -173,7 +177,7 @@ public static class WopDeltaEngine
             RecipeDocument rawDstRecipe;
             if (!Directory.Exists(targetInputPath) && WtPackVolumeResolver.IsWtPackOrVolumePath(targetInputPath) && WtPackVolumeResolver.Exists(targetInputPath))
             {
-                dstPackReader = WtPackReader.Open(targetInputPath);
+                dstPackReader = WtPackReader.Open(targetInputPath, targetPassword);
                 rawDstRecipe = preloadedTargetRecipe
                     ?? dstPackReader.GetEmbeddedRecipes().FirstOrDefault()
                     ?? throw new InvalidDataException($"Target .wtpack contains no embedded recipe: {targetInputPath}");
@@ -183,7 +187,7 @@ public static class WopDeltaEngine
                 dstWopDir = Path.GetFullPath(targetInputPath);
                 rawDstRecipe = preloadedTargetRecipe
                     ?? (!string.IsNullOrEmpty(targetRecipeOverridePath) && File.Exists(targetRecipeOverridePath)
-                        ? RecipeSerializer.LoadAny(targetRecipeOverridePath)
+                        ? RecipeSerializer.LoadAny(targetRecipeOverridePath, targetPassword)
                         : await RecipeSerializer.IngestOfflineDirectoryAsync(
                             dstWopDir,
                             includePersonalSaves: includePersonalSaves,
@@ -332,39 +336,65 @@ public static class WopDeltaEngine
                 .ToList();
 
             long totalRaw = ordered.Sum(x => x.Entry.Size);
-            long rawDone = 0;
-            int countDone = 0;
+            long estimatedMinOutBytes = compressionLevel == CompressionLevel.NoCompression
+                ? totalRaw
+                : (long)(totalRaw * 0.45);
+            FileSystemHelper.EnsureSufficientDiskSpace(outputPackPath, estimatedMinOutBytes, "制作差分升级包");
 
             string primaryOutput = Path.GetFullPath(outputPackPath);
             List<string> outputVolumes = new();
             long finalBytes = 0;
 
-            await Task.Run(() =>
+            await Task.Run(async () =>
             {
-                using var writer = new WtPackWriter(outputPackPath, maxVolumeBytes: maxVolumeBytes);
+                using var writer = new WtPackWriter(outputPackPath, maxVolumeBytes: maxVolumeBytes, password: password);
                 writer.AddRecipe(dstRecipe);
+
+                // Separate already-packed reader objects (fast zero-recompress copy) from disk files (parallel Brotli compression)
+                var readerItems = new List<RecipeFileEntry>();
+                var diskItems = new List<(string Sha256, string SourceFilePath, long Size, string SampleRelPath)>();
 
                 foreach (var (entry, fromReader) in ordered)
                 {
-                    ct.ThrowIfCancellationRequested();
                     if (fromReader && dstPackReader != null)
                     {
-                        writer.AddRawObjectFromReader(dstPackReader, entry.Sha256);
+                        readerItems.Add(entry);
                     }
                     else if (dstWopDir != null)
                     {
                         string srcFull = Path.Combine(dstWopDir, entry.RelPath.Replace('/', Path.DirectorySeparatorChar));
                         if (!File.Exists(srcFull))
                             throw new FileNotFoundException($"Target WOP file missing during delta pack: {srcFull}");
-                        writer.AddFile(entry.Sha256, srcFull, compressionLevel);
+                        diskItems.Add((entry.Sha256, srcFull, entry.Size, entry.RelPath));
                     }
+                }
 
+                int totalItems = readerItems.Count + diskItems.Count;
+                int countDone = 0;
+                long rawDone = 0;
+
+                foreach (var entry in readerItems)
+                {
+                    ct.ThrowIfCancellationRequested();
+                    writer.AddRawObjectFromReader(dstPackReader!, entry.Sha256);
                     countDone++;
                     rawDone += entry.Size;
-                    if (countDone % 20 == 0 || countDone == ordered.Count || entry.Size >= 10 * 1024 * 1024)
+                    if (countDone % 20 == 0 || countDone == totalItems || entry.Size >= 10 * 1024 * 1024)
                     {
-                        progress?.Report(new ProgressUpdate("delta_pack", countDone, ordered.Count, rawDone, totalRaw, entry.RelPath));
+                        progress?.Report(new ProgressUpdate("delta_pack", countDone, totalItems, rawDone, totalRaw, entry.RelPath));
                     }
+                }
+
+                if (diskItems.Count > 0)
+                {
+                    int baseCount = countDone;
+                    long baseRaw = rawDone;
+                    var mappedProgress = progress == null
+                        ? null
+                        : new Progress<ProgressUpdate>(p =>
+                            progress.Report(new ProgressUpdate("delta_pack", baseCount + p.Completed, totalItems, baseRaw + p.BytesProcessed, totalRaw, p.CurrentItem)));
+
+                    await writer.AddFilesParallelAsync(diskItems, compressionLevel, "delta_pack", mappedProgress, maxParallelism: maxParallelism, ct: ct);
                 }
 
                 string desc = string.IsNullOrWhiteSpace(customDescription)
@@ -404,6 +434,7 @@ public static class WopDeltaEngine
                 TotalRawPackedBytes = totalRaw,
                 FinalPackageBytes = finalBytes,
                 UnbackedTargetDiffCount = unbackedDiffCount,
+                IsEncrypted = !string.IsNullOrEmpty(password),
                 ElapsedSeconds = Math.Round(sw.Elapsed.TotalSeconds, 2)
             };
         }
@@ -597,7 +628,7 @@ public static class WopDeltaEngine
                     continue;
                 }
 
-                bool canHardlink = targetSupportsHardlinks && DonorPool.SameVolume(match.VolumeRoot, targetVol) && entry.Role != FileRole.UserInit;
+                bool canHardlink = targetSupportsHardlinks && DonorPool.SameVolume(match.VolumeRoot, targetVol) && Classification.IsSafeToHardlink(entry);
                 plan.FileItems.Add(new PlanItem
                 {
                     Entry = entry,
@@ -637,6 +668,7 @@ public static class WopDeltaEngine
             plan.FileItems.Add(new PlanItem { Entry = entry, Action = PlanAction.MissingUnresolved });
         }
 
+        donorPool.FlushCache();
         return plan;
     }
 
@@ -661,6 +693,11 @@ public static class WopDeltaEngine
 
         var sw = System.Diagnostics.Stopwatch.StartNew();
         string targetNorm = Path.GetFullPath(plan.TargetDirectory);
+
+        // Pre-flight safety checks: ensure no processes inside target directory hold file locks and enough disk space exists
+        SystemGuards.EnsureNoLockingProcesses(targetNorm, "WOP 版本更迭");
+        FileSystemHelper.EnsureSufficientDiskSpace(targetNorm, plan.ReuseCopyBytes + plan.ExtractBytes, "WOP 版本更迭");
+
         Directory.CreateDirectory(targetNorm);
         Directory.CreateDirectory(Path.Combine(targetNorm, "Save"));
         Directory.CreateDirectory(Path.Combine(targetNorm, "client", "offline-native", "Saves"));
@@ -672,56 +709,135 @@ public static class WopDeltaEngine
             preBackupDir = await Task.Run(() => SaveInheritanceManager.BackupSaves(targetNorm, ct), ct);
         }
 
-        // Execute file operations via Synthesizer (atomic temp+delete+move ensures NTFS hardlinks to Steam are NEVER polluted!)
-        var synthPlan = new SynthesisPlan
-        {
-            RecipeId = plan.TargetRecipeId,
-            WopVersion = plan.TargetWopVersion,
-            TargetDirectory = targetNorm,
-            Items = plan.FileItems,
-            Donors = new List<DonorSourceInfo>() // In-place intentionally targets current WOP
-        };
+        // For in-place migration, stage zero-extra-space NTFS hardlink/move rollback snapshots
+        // so that cancellation or mid-flight I/O errors cleanly restore the directory instead of leaving mixed versions.
+        string? rollbackDir = null;
+        var backedUpRelPaths = new List<string>();
+        var newlyAddedRelPaths = new List<string>();
+        bool targetSupportsHardlinks = FileSystemHelper.SupportsHardLinks(targetNorm);
 
-        var synthRes = await Synthesizer.ExecuteAsync(
-            synthPlan,
-            deltaPack,
-            markHardlinksReadOnly: false,
-            verifyExtractedSha256: verifyExtractedSha256,
-            maxParallelism: maxParallelism,
-            progress: progress,
-            ct: ct);
-
-        // Safely remove obsolete / user-selected-for-deletion files
-        int deletedCount = 0;
-        foreach (string delRel in plan.FilesToDelete)
+        if (plan.IsInPlace)
         {
-            ct.ThrowIfCancellationRequested();
-            if (!IsSafeToDeleteOnMigration(delRel)) continue;
-            string full = Path.GetFullPath(Path.Combine(targetNorm, delRel.Replace('/', Path.DirectorySeparatorChar)));
-            if (!full.StartsWith(targetNorm, StringComparison.OrdinalIgnoreCase)) continue;
-            if (File.Exists(full))
+            rollbackDir = Path.Combine(targetNorm, $".wtsynth_rollback_{DateTime.Now:yyyyMMdd_HHmmss}_{Environment.ProcessId}");
+            Directory.CreateDirectory(rollbackDir);
+            try { File.SetAttributes(rollbackDir, FileAttributes.Hidden); } catch { }
+
+            foreach (var item in plan.FileItems)
             {
-                File.SetAttributes(full, FileAttributes.Normal);
-                File.Delete(full);
-                deletedCount++;
+                if (item.Action is not (PlanAction.ExtractFromProvider or PlanAction.ReuseCopy or PlanAction.ReuseHardlink))
+                    continue;
+                string rel = item.Entry.RelPath;
+                string full = Path.GetFullPath(Path.Combine(targetNorm, rel.Replace('/', Path.DirectorySeparatorChar)));
+                if (!full.StartsWith(targetNorm, StringComparison.OrdinalIgnoreCase)) continue;
+
+                if (File.Exists(full))
+                {
+                    string snapPath = Path.Combine(rollbackDir, rel.Replace('/', Path.DirectorySeparatorChar));
+                    Directory.CreateDirectory(Path.GetDirectoryName(snapPath)!);
+                    bool linked = targetSupportsHardlinks && SystemGuards.TryCreateHardLink(snapPath, full, out _);
+                    if (!linked)
+                    {
+                        // Non-NTFS fallback: copy small/medium files (<= 64MB) for rollback safety without exploding disk usage
+                        if (new FileInfo(full).Length <= 64L * 1024 * 1024)
+                            File.Copy(full, snapPath, overwrite: true);
+                        else
+                            continue;
+                    }
+                    backedUpRelPaths.Add(rel);
+                }
+                else
+                {
+                    newlyAddedRelPaths.Add(rel);
+                }
             }
         }
 
-        // In side-by-side new-directory mode, carry over local extra / kept-deleted files the user chose to keep
+        SynthesisResult synthRes;
+        int deletedCount = 0;
         int carriedOver = 0;
-        if (!plan.IsInPlace && plan.ExtraFilesToCarryOver.Count > 0)
+
+        try
         {
-            foreach (var (rel, srcFull) in plan.ExtraFilesToCarryOver)
+            // Execute file operations via Synthesizer (atomic temp+delete+move ensures NTFS hardlinks to Steam are NEVER polluted!)
+            var synthPlan = new SynthesisPlan
+            {
+                RecipeId = plan.TargetRecipeId,
+                WopVersion = plan.TargetWopVersion,
+                TargetDirectory = targetNorm,
+                Items = plan.FileItems,
+                Donors = new List<DonorSourceInfo>() // In-place intentionally targets current WOP
+            };
+
+            synthRes = await Synthesizer.ExecuteAsync(
+                synthPlan,
+                deltaPack,
+                markHardlinksReadOnly: false,
+                verifyExtractedSha256: verifyExtractedSha256,
+                maxParallelism: maxParallelism,
+                progress: progress,
+                ct: ct);
+
+            // Safely remove obsolete / user-selected-for-deletion files (moving into rollback staging first during in-place migration)
+            foreach (string delRel in plan.FilesToDelete)
             {
                 ct.ThrowIfCancellationRequested();
-                if (!File.Exists(srcFull)) continue;
-                string dstFull = Path.GetFullPath(Path.Combine(targetNorm, rel.Replace('/', Path.DirectorySeparatorChar)));
-                if (!dstFull.StartsWith(targetNorm, StringComparison.OrdinalIgnoreCase)) continue;
-                Directory.CreateDirectory(Path.GetDirectoryName(dstFull)!);
-                if (File.Exists(dstFull)) File.SetAttributes(dstFull, FileAttributes.Normal);
-                File.Copy(srcFull, dstFull, overwrite: true);
-                carriedOver++;
+                if (!IsSafeToDeleteOnMigration(delRel)) continue;
+                string full = Path.GetFullPath(Path.Combine(targetNorm, delRel.Replace('/', Path.DirectorySeparatorChar)));
+                if (!full.StartsWith(targetNorm, StringComparison.OrdinalIgnoreCase)) continue;
+                if (File.Exists(full))
+                {
+                    File.SetAttributes(full, FileAttributes.Normal);
+                    if (rollbackDir != null)
+                    {
+                        string snapPath = Path.Combine(rollbackDir, delRel.Replace('/', Path.DirectorySeparatorChar));
+                        Directory.CreateDirectory(Path.GetDirectoryName(snapPath)!);
+                        if (File.Exists(snapPath))
+                        {
+                            File.SetAttributes(snapPath, FileAttributes.Normal);
+                            File.Delete(snapPath);
+                        }
+                        File.Move(full, snapPath);
+                        backedUpRelPaths.Add(delRel);
+                    }
+                    else
+                    {
+                        File.Delete(full);
+                    }
+                    deletedCount++;
+                }
             }
+
+            // In side-by-side new-directory mode, carry over local extra / kept-deleted files the user chose to keep
+            if (!plan.IsInPlace && plan.ExtraFilesToCarryOver.Count > 0)
+            {
+                foreach (var (rel, srcFull) in plan.ExtraFilesToCarryOver)
+                {
+                    ct.ThrowIfCancellationRequested();
+                    if (!File.Exists(srcFull)) continue;
+                    string dstFull = Path.GetFullPath(Path.Combine(targetNorm, rel.Replace('/', Path.DirectorySeparatorChar)));
+                    if (!dstFull.StartsWith(targetNorm, StringComparison.OrdinalIgnoreCase)) continue;
+                    Directory.CreateDirectory(Path.GetDirectoryName(dstFull)!);
+                    if (File.Exists(dstFull)) File.SetAttributes(dstFull, FileAttributes.Normal);
+                    File.Copy(srcFull, dstFull, overwrite: true);
+                    carriedOver++;
+                }
+            }
+
+            // Migration succeeded — clean up rollback staging directory!
+            if (rollbackDir != null && Directory.Exists(rollbackDir))
+            {
+                try { Directory.Delete(rollbackDir, recursive: true); } catch { }
+                rollbackDir = null;
+            }
+        }
+        catch
+        {
+            // Automatic rollback for in-place migration so target WOP stays intact
+            if (rollbackDir != null && Directory.Exists(rollbackDir))
+            {
+                TryRollbackInPlaceMigration(targetNorm, rollbackDir, backedUpRelPaths, newlyAddedRelPaths);
+            }
+            throw;
         }
 
         // Apply Save Inheritance / Backup / Template initialization
@@ -769,6 +885,61 @@ public static class WopDeltaEngine
         };
     }
 
+    private static void TryRollbackInPlaceMigration(
+        string targetNorm,
+        string rollbackDir,
+        List<string> backedUpRelPaths,
+        List<string> newlyAddedRelPaths)
+    {
+        try
+        {
+            // 1. Remove any newly added files that did not exist before the failed migration
+            foreach (string rel in newlyAddedRelPaths)
+            {
+                try
+                {
+                    string full = Path.GetFullPath(Path.Combine(targetNorm, rel.Replace('/', Path.DirectorySeparatorChar)));
+                    if (!full.StartsWith(targetNorm, StringComparison.OrdinalIgnoreCase)) continue;
+                    if (File.Exists(full))
+                    {
+                        File.SetAttributes(full, FileAttributes.Normal);
+                        File.Delete(full);
+                    }
+                    string tmp = full + ".wtsynth.tmp";
+                    if (File.Exists(tmp)) File.Delete(tmp);
+                }
+                catch { }
+            }
+
+            // 2. Restore all overwritten / deleted original files from rollback staging
+            foreach (string rel in backedUpRelPaths.Distinct(StringComparer.OrdinalIgnoreCase))
+            {
+                try
+                {
+                    string snapPath = Path.GetFullPath(Path.Combine(rollbackDir, rel.Replace('/', Path.DirectorySeparatorChar)));
+                    if (!File.Exists(snapPath)) continue;
+
+                    string full = Path.GetFullPath(Path.Combine(targetNorm, rel.Replace('/', Path.DirectorySeparatorChar)));
+                    if (!full.StartsWith(targetNorm, StringComparison.OrdinalIgnoreCase)) continue;
+
+                    Directory.CreateDirectory(Path.GetDirectoryName(full)!);
+                    if (File.Exists(full))
+                    {
+                        File.SetAttributes(full, FileAttributes.Normal);
+                        File.Delete(full);
+                    }
+                    File.Move(snapPath, full);
+                }
+                catch { }
+            }
+
+            // 3. Remove rollback staging folder
+            if (Directory.Exists(rollbackDir))
+                Directory.Delete(rollbackDir, recursive: true);
+        }
+        catch { }
+    }
+
     private static IEnumerable<string> EnumerateCleanableLocalFiles(string root)
     {
         var stack = new Stack<string>();
@@ -798,7 +969,7 @@ public static class WopDeltaEngine
     {
         string low = relPosix.ToLowerInvariant().Replace('\\', '/').TrimStart('/');
         if (string.IsNullOrEmpty(low) || low.Contains("..")) return false;
-        if (low.StartsWith("save/") || low == "save" || low.StartsWith("save_backup_")) return false;
+        if (low.StartsWith("save/") || low == "save" || low.StartsWith("save_backup_") || low.StartsWith(".wtsynth_rollback_")) return false;
         if (low.StartsWith("mod/") || low == "mod") return false;
         if (low == "client/config.blk") return false;
         if (low.StartsWith("client/replays/") || low.StartsWith("client/.game_logs/") || low.StartsWith("client/offline-native/")) return false;

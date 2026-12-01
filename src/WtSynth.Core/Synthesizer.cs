@@ -1,4 +1,3 @@
-using System.Runtime.InteropServices;
 using System.Text;
 using System.Text.Json;
 
@@ -23,9 +22,6 @@ public sealed class SynthesisResult
 /// </summary>
 public static class Synthesizer
 {
-    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
-    private static extern bool CreateHardLinkW(string lpFileName, string lpExistingFileName, IntPtr lpSecurityAttributes);
-
     public static SynthesisPlan BuildPlan(
         RecipeDocument recipe,
         DonorPool donorPool,
@@ -98,13 +94,22 @@ public static class Synthesizer
             bool isModelOrTex = Classification.IsModelOrTextureAsset(entry.RelPath);
             bool hasWopDonor = donorPool.Sources.Any(s => s.IsWopRoot);
 
-            // In BetterCompatibilityModelsOnly mode:
-            //   - Only 3D models & textures (.grp/.dxp.bin under content/ & content.hq/) prefer DonorPool.
-            //   - Non-model files prefer extracting independently from .wtpack first; if not in .wtpack (e.g. a smaller-size pack),
-            //     gracefully fall back to exact-matching DonorPool so synthesis still succeeds!
-            bool preferDonorFirst = reuseMode == ReuseMode.SmallerSizeAllMatching
-                ? (entry.Role is FileRole.ClientAsset or FileRole.OptionalDlc || hasWopDonor)
-                : ((entry.Role is FileRole.ClientAsset or FileRole.OptionalDlc && isModelOrTex) || (hasWopDonor && !hasProviderObj));
+            // Reuse strategy:
+            //   - SmallerSizeAllMatching: prefer exact-matching DonorPool first for all assets (smallest disk usage).
+            //   - BetterCompatibilityModelsOnly: prefer DonorPool first ONLY for 3D models & textures (.grp/.dxp.bin);
+            //     non-model files extract independently from .wtpack first.
+            //   - AbsoluteCompatibilityStandalone: extract EVERYTHING independently from .wtpack first (zero hardlinks,
+            //     100% cross-major-version & standalone isolation); gracefully fall back to DonorPool only if absent in pack.
+            bool preferDonorFirst = reuseMode switch
+            {
+                ReuseMode.SmallerSizeAllMatching =>
+                    entry.Role is FileRole.ClientAsset or FileRole.OptionalDlc || hasWopDonor,
+                ReuseMode.BetterCompatibilityModelsOnly =>
+                    (entry.Role is FileRole.ClientAsset or FileRole.OptionalDlc && isModelOrTex) || (hasWopDonor && !hasProviderObj),
+                ReuseMode.AbsoluteCompatibilityStandalone =>
+                    false,
+                _ => false
+            };
 
             if (preferDonorFirst)
             {
@@ -113,7 +118,7 @@ public static class Synthesizer
                 {
                     bool canHardlink = targetSupportsHardlinks
                         && DonorPool.SameVolume(match.VolumeRoot, targetVol)
-                        && entry.Role != FileRole.UserInit;
+                        && Classification.IsSafeToHardlink(entry);
 
                     plan.Items.Add(new PlanItem
                     {
@@ -147,7 +152,7 @@ public static class Synthesizer
                 {
                     bool canHardlink = targetSupportsHardlinks
                         && DonorPool.SameVolume(match.VolumeRoot, targetVol)
-                        && entry.Role != FileRole.UserInit;
+                        && Classification.IsSafeToHardlink(entry);
 
                     plan.CompatFallbackToDonorCount++;
                     plan.Items.Add(new PlanItem
@@ -172,6 +177,7 @@ public static class Synthesizer
             plan.Items.Add(new PlanItem { Entry = entry, Action = PlanAction.MissingUnresolved });
         }
 
+        donorPool.FlushCache();
         return plan;
     }
 
@@ -203,6 +209,10 @@ public static class Synthesizer
             if (targetNorm.Equals(donorNorm, StringComparison.OrdinalIgnoreCase))
                 throw new InvalidOperationException($"Refusing to overwrite online War Thunder directory directly: {targetNorm}");
         }
+
+        // Pre-flight safety checks: ensure no game/launcher processes hold locks and target drive has enough free space
+        SystemGuards.EnsureNoLockingProcesses(targetNorm, "合成/修复 WOP");
+        FileSystemHelper.EnsureSufficientDiskSpace(targetNorm, plan.EstimatedDiskBytesNeeded, "合成/修复 WOP");
 
         var sw = System.Diagnostics.Stopwatch.StartNew();
         Directory.CreateDirectory(targetNorm);
@@ -333,16 +343,7 @@ public static class Synthesizer
     }
 
     private static bool TryCreateHardLink(string newLinkPath, string existingFilePath, out int win32Error)
-    {
-        if (!OperatingSystem.IsWindows())
-        {
-            win32Error = -1;
-            return false;
-        }
-        bool ok = CreateHardLinkW(newLinkPath, existingFilePath, IntPtr.Zero);
-        win32Error = ok ? 0 : Marshal.GetLastWin32Error();
-        return ok;
-    }
+        => SystemGuards.TryCreateHardLink(newLinkPath, existingFilePath, out win32Error);
 
     private static async Task CopyFileAsync(string src, string dst, CancellationToken ct)
     {

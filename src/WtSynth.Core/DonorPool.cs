@@ -1,4 +1,5 @@
 using System.Collections.Concurrent;
+using System.Runtime.InteropServices;
 using System.Text;
 using System.Text.Json;
 using System.Text.RegularExpressions;
@@ -16,17 +17,101 @@ public sealed class DonorPool
     private readonly Dictionary<string, List<DonorFileRecord>> _byWopRelPath = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<(long Size, string QuickHash), List<DonorFileRecord>> _byQuickSig = new();
     private readonly ConcurrentDictionary<string, string> _verifiedShaCache = new(StringComparer.OrdinalIgnoreCase);
+    private string? _lastCacheFilePath;
+    private ConcurrentDictionary<string, CachedFileFingerprint>? _activeCache;
+    private int _cacheDirty;
 
     public IReadOnlyList<DonorSourceInfo> Sources => _sources;
 
     public bool HasRelPath(string wopRelPath) => _byWopRelPath.ContainsKey(wopRelPath);
 
-    /// <summary>Automatically discovers War Thunder installations from Steam libraries and common paths.</summary>
+    private static readonly HashSet<string> SkippedDriveTopDirs = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "Windows",
+        "$Recycle.Bin",
+        "System Volume Information",
+        "PerfLogs",
+        "Recovery",
+        "MSOCache",
+        "ProgramData",
+        "Users",
+        "Config.Msi",
+        "Documents and Settings",
+        "OneDriveTemp",
+        "Intel",
+        "AMD",
+        "NVIDIA"
+    };
+
+    /// <summary>
+    /// Automatically discovers War Thunder installations across ALL ready drives (Fixed &amp; Removable),
+    /// Windows Registry (Steam + Gaijin Launcher), all Steam libraryfolders.vdf files, and all SteamLibrary folders.
+    /// </summary>
     public static List<string> AutoDiscoverWarThunderDirectories()
     {
         var found = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var vdfFilesToParse = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var steamRoots = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
-        // 1. Common Steam library paths across drives (fixed & removable SSDs/USB drives)
+        void TryAddClientCandidate(string? dir)
+        {
+            if (string.IsNullOrWhiteSpace(dir)) return;
+            try
+            {
+                string trimmed = dir.Trim().Trim('"');
+                if (IsValidWarThunderClientDir(trimmed))
+                    found.Add(Path.GetFullPath(trimmed));
+            }
+            catch { }
+        }
+
+        void RegisterSteamRoot(string? steamRoot)
+        {
+            if (string.IsNullOrWhiteSpace(steamRoot)) return;
+            try
+            {
+                string normalized = Path.GetFullPath(steamRoot.Trim().Trim('"'));
+                if (!Directory.Exists(normalized)) return;
+                if (!steamRoots.Add(normalized)) return;
+
+                TryAddClientCandidate(Path.Combine(normalized, "steamapps", "common", "War Thunder"));
+                string vdf1 = Path.Combine(normalized, "steamapps", "libraryfolders.vdf");
+                string vdf2 = Path.Combine(normalized, "config", "libraryfolders.vdf");
+                if (File.Exists(vdf1)) vdfFilesToParse.Add(vdf1);
+                if (File.Exists(vdf2)) vdfFilesToParse.Add(vdf2);
+            }
+            catch { }
+        }
+
+        // 1. Query Windows Registry for Steam & Gaijin/War Thunder installation paths (zero NuGet dependencies)
+        if (OperatingSystem.IsWindows())
+        {
+            RegisterSteamRoot(Win32RegistryHelper.TryReadString(Win32RegistryHelper.HKEY_CURRENT_USER, @"Software\Valve\Steam", "SteamPath"));
+            string? steamExe = Win32RegistryHelper.TryReadString(Win32RegistryHelper.HKEY_CURRENT_USER, @"Software\Valve\Steam", "SteamExe");
+            if (!string.IsNullOrEmpty(steamExe))
+                RegisterSteamRoot(Path.GetDirectoryName(steamExe));
+
+            RegisterSteamRoot(Win32RegistryHelper.TryReadString(Win32RegistryHelper.HKEY_LOCAL_MACHINE, @"SOFTWARE\WOW6432Node\Valve\Steam", "InstallPath"));
+            RegisterSteamRoot(Win32RegistryHelper.TryReadString(Win32RegistryHelper.HKEY_LOCAL_MACHINE, @"SOFTWARE\Valve\Steam", "InstallPath"));
+
+            // Direct War Thunder / Steam App 236390 / Gaijin Launcher registry entries
+            string?[] directRegCandidates =
+            [
+                Win32RegistryHelper.TryReadString(Win32RegistryHelper.HKEY_LOCAL_MACHINE, @"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\Steam App 236390", "InstallLocation"),
+                Win32RegistryHelper.TryReadString(Win32RegistryHelper.HKEY_LOCAL_MACHINE, @"SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall\Steam App 236390", "InstallLocation"),
+                Win32RegistryHelper.TryReadString(Win32RegistryHelper.HKEY_CURRENT_USER, @"Software\Microsoft\Windows\CurrentVersion\Uninstall\War Thunder", "InstallLocation"),
+                Win32RegistryHelper.TryReadString(Win32RegistryHelper.HKEY_LOCAL_MACHINE, @"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\War Thunder", "InstallLocation"),
+                Win32RegistryHelper.TryReadString(Win32RegistryHelper.HKEY_LOCAL_MACHINE, @"SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall\War Thunder", "InstallLocation"),
+                Win32RegistryHelper.TryReadString(Win32RegistryHelper.HKEY_CURRENT_USER, @"Software\Gaijin\WarThunder", "InstallPath"),
+                Win32RegistryHelper.TryReadString(Win32RegistryHelper.HKEY_CURRENT_USER, @"Software\Gaijin\WarThunder", "Path"),
+                Win32RegistryHelper.TryReadString(Win32RegistryHelper.HKEY_LOCAL_MACHINE, @"SOFTWARE\WOW6432Node\Gaijin\WarThunder", "InstallPath"),
+                Win32RegistryHelper.TryReadString(Win32RegistryHelper.HKEY_LOCAL_MACHINE, @"SOFTWARE\Gaijin\WarThunder", "InstallPath")
+            ];
+            foreach (string? regPath in directRegCandidates)
+                TryAddClientCandidate(regPath);
+        }
+
+        // 2. Scan ALL ready drives (Fixed & Removable SSDs/USB drives) for Steam, SteamLibrary, libraryfolders.vdf, and War Thunder
         foreach (var drive in DriveInfo.GetDrives())
         {
             string root;
@@ -37,40 +122,80 @@ public sealed class DonorPool
                 root = drive.RootDirectory.FullName;
             }
             catch { continue; }
-            string[] candidates =
+
+            // Check well-known Steam roots on every drive (including non-C: Steam installations)
+            RegisterSteamRoot(Path.Combine(root, "Steam"));
+            RegisterSteamRoot(Path.Combine(root, "Program Files (x86)", "Steam"));
+            RegisterSteamRoot(Path.Combine(root, "Program Files", "Steam"));
+            RegisterSteamRoot(Path.Combine(root, "Games", "Steam"));
+
+            // Check direct SteamLibrary and War Thunder paths on every drive
+            string[] directCandidates =
             [
                 Path.Combine(root, "SteamLibrary", "steamapps", "common", "War Thunder"),
-                Path.Combine(root, "Program Files (x86)", "Steam", "steamapps", "common", "War Thunder"),
-                Path.Combine(root, "Steam", "steamapps", "common", "War Thunder"),
+                Path.Combine(root, "Games", "SteamLibrary", "steamapps", "common", "War Thunder"),
                 Path.Combine(root, "Games", "War Thunder"),
                 Path.Combine(root, "War Thunder"),
                 Path.Combine(root, "WarThunder")
             ];
-            foreach (string c in candidates)
+            foreach (string c in directCandidates)
+                TryAddClientCandidate(c);
+
+            // Check SteamLibrary\libraryfolders.vdf on every drive
+            string rootLibVdf = Path.Combine(root, "SteamLibrary", "libraryfolders.vdf");
+            if (File.Exists(rootLibVdf)) vdfFilesToParse.Add(rootLibVdf);
+
+            // Shallow 1-level scan of every drive root to discover custom-named SteamLibrary folders
+            // (e.g. D:\MySteamLibrary\steamapps\common\War Thunder, E:\GameLib\SteamLibrary\..., F:\WT_Online)
+            try
             {
-                if (IsValidWarThunderClientDir(c))
-                    found.Add(Path.GetFullPath(c));
+                foreach (string topDir in Directory.EnumerateDirectories(root))
+                {
+                    string name = Path.GetFileName(topDir);
+                    if (string.IsNullOrEmpty(name) || name.StartsWith('.') || SkippedDriveTopDirs.Contains(name))
+                        continue;
+
+                    // Direct client folder at drive root
+                    TryAddClientCandidate(topDir);
+
+                    // Any custom Steam library folder at drive root (has steamapps\common\War Thunder)
+                    TryAddClientCandidate(Path.Combine(topDir, "steamapps", "common", "War Thunder"));
+
+                    // Nested SteamLibrary / Steam / War Thunder (1 level deeper, e.g. D:\Games\SteamLibrary\...)
+                    TryAddClientCandidate(Path.Combine(topDir, "SteamLibrary", "steamapps", "common", "War Thunder"));
+                    TryAddClientCandidate(Path.Combine(topDir, "Steam", "steamapps", "common", "War Thunder"));
+                    TryAddClientCandidate(Path.Combine(topDir, "War Thunder"));
+                    TryAddClientCandidate(Path.Combine(topDir, "WarThunder"));
+
+                    // Also collect any libraryfolders.vdf under top-level Steam / SteamLibrary directories
+                    string topVdf1 = Path.Combine(topDir, "steamapps", "libraryfolders.vdf");
+                    string topVdf2 = Path.Combine(topDir, "libraryfolders.vdf");
+                    string topVdf3 = Path.Combine(topDir, "Steam", "steamapps", "libraryfolders.vdf");
+                    if (File.Exists(topVdf1)) vdfFilesToParse.Add(topVdf1);
+                    if (File.Exists(topVdf2)) vdfFilesToParse.Add(topVdf2);
+                    if (File.Exists(topVdf3)) vdfFilesToParse.Add(topVdf3);
+                }
             }
+            catch { }
         }
 
-        // 2. Parse Steam libraryfolders.vdf if present
-        string[] vdfCandidates =
-        [
-            @"C:\Program Files (x86)\Steam\steamapps\libraryfolders.vdf",
-            @"C:\Steam\steamapps\libraryfolders.vdf"
-        ];
-        foreach (string vdf in vdfCandidates)
+        // 3. Parse ALL discovered Steam libraryfolders.vdf files (supports both modern "path" and legacy numeric keys)
+        foreach (string vdf in vdfFilesToParse)
         {
-            if (!File.Exists(vdf)) continue;
             try
             {
                 string txt = File.ReadAllText(vdf, Encoding.UTF8);
-                foreach (Match m in Regex.Matches(txt, "\"path\"\\s+\"([^\"]+)\""))
+                // Modern VDF format: "path"  "D:\\SteamLibrary"
+                foreach (Match m in Regex.Matches(txt, "\"path\"\\s+\"([^\"]+)\"", RegexOptions.IgnoreCase))
                 {
                     string libPath = m.Groups[1].Value.Replace(@"\\", @"\");
-                    string wt = Path.Combine(libPath, "steamapps", "common", "War Thunder");
-                    if (IsValidWarThunderClientDir(wt))
-                        found.Add(Path.GetFullPath(wt));
+                    TryAddClientCandidate(Path.Combine(libPath, "steamapps", "common", "War Thunder"));
+                }
+                // Legacy VDF format: "1"  "D:\\SteamLibrary"
+                foreach (Match m in Regex.Matches(txt, "\"\\d+\"\\s+\"([A-Za-z]:[^\"]+)\""))
+                {
+                    string libPath = m.Groups[1].Value.Replace(@"\\", @"\");
+                    TryAddClientCandidate(Path.Combine(libPath, "steamapps", "common", "War Thunder"));
                 }
             }
             catch { }
@@ -239,8 +364,25 @@ public sealed class DonorPool
 
         if (!string.IsNullOrEmpty(cacheFilePath))
         {
+            _lastCacheFilePath = cacheFilePath;
+            _activeCache = updatedCache;
+            PruneStaleCacheEntries(updatedCache);
             SaveCache(cacheFilePath, updatedCache);
+            Interlocked.Exchange(ref _cacheDirty, 0);
         }
+    }
+
+    /// <summary>
+    /// Flushes any newly computed full SHA-256 digests back to the persistent donor cache file.
+    /// Safe to call after planning / content-addressed matching.
+    /// </summary>
+    public void FlushCache()
+    {
+        if (string.IsNullOrEmpty(_lastCacheFilePath) || _activeCache == null)
+            return;
+        if (Interlocked.Exchange(ref _cacheDirty, 0) == 0)
+            return;
+        SaveCache(_lastCacheFilePath, _activeCache);
     }
 
     /// <summary>
@@ -298,6 +440,20 @@ public sealed class DonorPool
 
         string sha = _verifiedShaCache.GetOrAdd(cand.FullPath, Hashing.ComputeSha256);
         cand.Sha256 = sha;
+
+        // Write verified SHA-256 back into the in-memory cache so future runs skip re-hashing
+        if (_activeCache != null)
+        {
+            _activeCache[cand.FullPath] = new CachedFileFingerprint
+            {
+                Size = cand.Size,
+                MtimeTicks = cand.LastWriteUtcTicks,
+                QuickHash = cand.QuickHash,
+                Sha256 = sha
+            };
+            Interlocked.Exchange(ref _cacheDirty, 1);
+        }
+
         return sha.Equals(expectedSha256, StringComparison.OrdinalIgnoreCase);
     }
 
@@ -370,14 +526,111 @@ public sealed class DonorPool
         }
     }
 
+    private static void PruneStaleCacheEntries(ConcurrentDictionary<string, CachedFileFingerprint> cache)
+    {
+        if (cache.Count == 0) return;
+
+        // Only prune missing files on currently mounted/ready drives so unplugged external SSD caches are preserved
+        var readyRoots = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var d in DriveInfo.GetDrives())
+        {
+            try
+            {
+                if (d.IsReady)
+                    readyRoots.Add(d.RootDirectory.FullName);
+            }
+            catch { }
+        }
+
+        foreach (var key in cache.Keys)
+        {
+            try
+            {
+                string? root = Path.GetPathRoot(key);
+                if (!string.IsNullOrEmpty(root) && readyRoots.Contains(root) && !File.Exists(key))
+                {
+                    cache.TryRemove(key, out _);
+                }
+            }
+            catch { }
+        }
+    }
+
     private static void SaveCache(string path, ConcurrentDictionary<string, CachedFileFingerprint> cache)
     {
         try
         {
-            Directory.CreateDirectory(Path.GetDirectoryName(Path.GetFullPath(path))!);
+            string fullPath = Path.GetFullPath(path);
+            Directory.CreateDirectory(Path.GetDirectoryName(fullPath)!);
             var dict = new Dictionary<string, CachedFileFingerprint>(cache, StringComparer.OrdinalIgnoreCase);
-            File.WriteAllText(path, JsonSerializer.Serialize(dict), new UTF8Encoding(false));
+            string tmpPath = fullPath + $".{Environment.ProcessId}.tmp";
+            File.WriteAllText(tmpPath, JsonSerializer.Serialize(dict), new UTF8Encoding(false));
+            File.Move(tmpPath, fullPath, overwrite: true);
         }
         catch { }
+    }
+}
+
+/// <summary>
+/// Minimal zero-dependency Windows Registry string reader via advapi32.dll P/Invoke.
+/// </summary>
+internal static class Win32RegistryHelper
+{
+    internal static readonly nint HKEY_CURRENT_USER = unchecked((nint)0x80000001);
+    internal static readonly nint HKEY_LOCAL_MACHINE = unchecked((nint)0x80000002);
+
+    private const uint KEY_READ = 0x20019;
+    private const uint KEY_WOW64_64KEY = 0x0100;
+    private const uint KEY_WOW64_32KEY = 0x0200;
+    private const uint REG_SZ = 1;
+    private const uint REG_EXPAND_SZ = 2;
+
+    [DllImport("advapi32.dll", CharSet = CharSet.Unicode)]
+    private static extern int RegOpenKeyExW(nint hKey, string lpSubKey, uint ulOptions, uint samDesired, out nint phkResult);
+
+    [DllImport("advapi32.dll", CharSet = CharSet.Unicode)]
+    private static extern int RegQueryValueExW(nint hKey, string lpValueName, nint lpReserved, out uint lpType, byte[]? lpData, ref uint lpcbData);
+
+    [DllImport("advapi32.dll")]
+    private static extern int RegCloseKey(nint hKey);
+
+    internal static string? TryReadString(nint rootKey, string subKey, string valueName)
+    {
+        if (!OperatingSystem.IsWindows()) return null;
+        return TryReadWithAccess(rootKey, subKey, valueName, KEY_READ | KEY_WOW64_64KEY)
+            ?? TryReadWithAccess(rootKey, subKey, valueName, KEY_READ | KEY_WOW64_32KEY);
+    }
+
+    private static string? TryReadWithAccess(nint rootKey, string subKey, string valueName, uint access)
+    {
+        nint hKey = 0;
+        try
+        {
+            if (RegOpenKeyExW(rootKey, subKey, 0, access, out hKey) != 0 || hKey == 0)
+                return null;
+
+            uint size = 0;
+            if (RegQueryValueExW(hKey, valueName, 0, out uint type, null, ref size) != 0 || size == 0)
+                return null;
+            if (type != REG_SZ && type != REG_EXPAND_SZ)
+                return null;
+
+            byte[] buf = new byte[size];
+            if (RegQueryValueExW(hKey, valueName, 0, out type, buf, ref size) != 0)
+                return null;
+
+            string raw = Encoding.Unicode.GetString(buf, 0, (int)size).TrimEnd('\0');
+            if (type == REG_EXPAND_SZ)
+                raw = Environment.ExpandEnvironmentVariables(raw);
+            return string.IsNullOrWhiteSpace(raw) ? null : raw;
+        }
+        catch
+        {
+            return null;
+        }
+        finally
+        {
+            if (hKey != 0) RegCloseKey(hKey);
+        }
     }
 }

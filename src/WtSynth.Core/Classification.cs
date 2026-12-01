@@ -175,7 +175,8 @@ public static class Classification
         if (parts.Length == 1 && IgnoredWopTopDirs.Contains(parts[0]))
             return true;
 
-        if (parts.Length == 1 && parts[0].StartsWith("Save_backup_", StringComparison.OrdinalIgnoreCase))
+        if (parts.Length == 1 && (parts[0].StartsWith("Save_backup_", StringComparison.OrdinalIgnoreCase)
+            || parts[0].StartsWith(".wtsynth_rollback_", StringComparison.OrdinalIgnoreCase)))
             return true;
 
         if (parts.Length == 2 && parts[0].Equals("client", StringComparison.OrdinalIgnoreCase)
@@ -204,7 +205,8 @@ public static class Classification
 
         if (IgnoredWopTopDirs.Contains(parts[0]))
             return true;
-        if (parts[0].StartsWith("Save_backup_", StringComparison.OrdinalIgnoreCase))
+        if (parts[0].StartsWith("Save_backup_", StringComparison.OrdinalIgnoreCase)
+            || parts[0].StartsWith(".wtsynth_rollback_", StringComparison.OrdinalIgnoreCase))
             return true;
         if (parts.Length == 1 && IgnoredWopTopFiles.Contains(parts[0]))
             return true;
@@ -279,4 +281,75 @@ public static class Classification
             return false;
         return low.EndsWith(".grp") || low.EndsWith(".dxp.bin");
     }
+
+    /// <summary>
+    /// Single source of truth for whether a recipe entry may be skipped during packaging
+    /// (or preferred from online donor during synthesis) under the given ReuseMode.
+    /// </summary>
+    public static bool IsEligibleForOnlineReuse(RecipeFileEntry entry, ReuseMode reuseMode)
+    {
+        if (reuseMode == ReuseMode.AbsoluteCompatibilityStandalone)
+            return false;
+
+        if (entry.Role is not (FileRole.ClientAsset or FileRole.OptionalDlc))
+            return false;
+
+        return reuseMode == ReuseMode.SmallerSizeAllMatching
+            || IsModelOrTextureAsset(entry.RelPath);
+    }
+
+    private static readonly HashSet<string> NonHardlinkMutableExtensions = new(StringComparer.OrdinalIgnoreCase)
+    {
+        ".blk",
+        ".json",
+        ".ini",
+        ".cfg",
+        ".txt",
+        ".log",
+        ".ver",
+        ".rq2",
+        ".yup",
+        ".py",
+        ".ps1",
+        ".cmd",
+        ".bat"
+    };
+
+    /// <summary>
+    /// Returns true if an entry is safe to NTFS-hardlink from a donor directory.
+    /// Excludes user-mutable files and small config/manifest/script files so neither
+    /// online launcher updates nor local tweaks can cross-contaminate via shared inodes.
+    /// </summary>
+    public static bool IsSafeToHardlink(RecipeFileEntry entry)
+    {
+        if (entry.Role == FileRole.UserInit)
+            return false;
+
+        string ext = Path.GetExtension(entry.RelPath);
+        if (!string.IsNullOrEmpty(ext) && NonHardlinkMutableExtensions.Contains(ext))
+            return false;
+
+        return true;
+    }
+
+    public static string GetReuseModeDisplayName(ReuseMode mode) => mode switch
+    {
+        ReuseMode.AbsoluteCompatibilityStandalone => "绝对兼容性(全量独立/跨大版本)",
+        ReuseMode.BetterCompatibilityModelsOnly => "更好兼容性(仅复用建模贴图)",
+        _ => "更小体积(全复用)"
+    };
+
+    public static string GetReuseModeShortBadge(ReuseMode mode) => mode switch
+    {
+        ReuseMode.AbsoluteCompatibilityStandalone => "绝对兼容(全量独立)",
+        ReuseMode.BetterCompatibilityModelsOnly => "高兼容(仅复用建模)",
+        _ => "小体积(全复用)"
+    };
+
+    public static string GetReuseModeFileSuffix(ReuseMode mode) => mode switch
+    {
+        ReuseMode.AbsoluteCompatibilityStandalone => "absolute",
+        ReuseMode.BetterCompatibilityModelsOnly => "compat",
+        _ => "smaller"
+    };
 }

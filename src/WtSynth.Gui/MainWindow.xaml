@@ -1,7 +1,7 @@
 <Window x:Class="WtSynth.Gui.MainWindow"
         xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-        Title="WtSynth V1.0.2 — 战争雷霆离线版多版本打包、合成、升降级与校验工具"
+        Title="WtSynth V1.0.3 — 战争雷霆离线版多版本打包、合成、升降级与校验工具"
         Height="840" Width="1080" MinHeight="700" MinWidth="920"
         WindowStartupLocation="CenterScreen" Background="#F5F7FA">
     <Grid Margin="14">
@@ -18,7 +18,7 @@
                     <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
                         <TextBlock Text="WtSynth — 战争雷霆离线版多版本打包 · 合成 · 升降级 · 校验工具" Foreground="White" FontSize="18" FontWeight="SemiBold" VerticalAlignment="Center"/>
                         <Border Background="#2563EB" CornerRadius="4" Padding="6,2" Margin="10,0,0,0" VerticalAlignment="Center">
-                            <TextBlock Text="V1.0.2" Foreground="White" FontSize="11" FontWeight="SemiBold"/>
+                            <TextBlock Text="V1.0.3" Foreground="White" FontSize="11" FontWeight="SemiBold"/>
                         </Border>
                     </StackPanel>
                     <TextBlock x:Name="HeaderSubtitle" Text="WOP 整合包定制发布 · 升级/降级差分包 · 硬链接零空间合成 · 内置/外部 SHA-256 校验修复" Foreground="#94A3B8" FontSize="12" Margin="0,3,0,0"/>
@@ -35,6 +35,7 @@
             <TabItem Header="  一键合成 / 复写 / 升降级  " FontSize="13">
                 <Grid Margin="10">
                     <Grid.RowDefinitions>
+                        <RowDefinition Height="Auto"/>
                         <RowDefinition Height="Auto"/>
                         <RowDefinition Height="Auto"/>
                         <RowDefinition Height="Auto"/>
@@ -68,6 +69,7 @@
                                 <RowDefinition Height="Auto"/>
                                 <RowDefinition Height="Auto"/>
                                 <RowDefinition Height="Auto"/>
+                                <RowDefinition Height="Auto"/>
                             </Grid.RowDefinitions>
                             <Grid.ColumnDefinitions>
                                 <ColumnDefinition Width="125"/>
@@ -79,34 +81,52 @@
                             <TextBox Grid.Row="0" Grid.Column="1" x:Name="PackPathBox" Margin="0,0,6,6"/>
                             <Button Grid.Row="0" Grid.Column="2" Content="浏览包/分卷..." Click="OnBrowsePack" Margin="0,0,0,6" Width="130"/>
 
-                            <TextBlock Grid.Row="1" Grid.Column="0" Text="目标 WOP 版本：" VerticalAlignment="Center"/>
-                            <ComboBox Grid.Row="1" Grid.Column="1" x:Name="SynthRecipeCombo" Margin="0,0,6,6" Padding="6,4" DisplayMemberPath="DisplayName"/>
-                            <Button Grid.Row="1" Grid.Column="2" Content="外部配方..." Click="OnImportSynthRecipe" Margin="0,0,0,6" Width="130"/>
+                            <TextBlock Grid.Row="1" Grid.Column="0" Text="补丁/升级包密码：" VerticalAlignment="Center"/>
+                            <Grid Grid.Row="1" Grid.Column="1" Margin="0,0,6,6">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*"/>
+                                    <ColumnDefinition Width="Auto"/>
+                                    <ColumnDefinition Width="Auto"/>
+                                </Grid.ColumnDefinitions>
+                                <PasswordBox Grid.Column="0" x:Name="SynthPackPasswordBox" Padding="5,3" KeyDown="OnSynthPackPasswordKeyDown"
+                                             ToolTip="如果补丁包/升级包设置了密码请在此输入；不输入默认为空密码"/>
+                                <TextBox Grid.Column="0" x:Name="SynthPackPasswordPlainBox" Padding="5,3" Visibility="Collapsed" KeyDown="OnSynthPackPasswordKeyDown"
+                                         ToolTip="如果补丁包/升级包设置了密码请在此输入；不输入默认为空密码"/>
+                                <CheckBox Grid.Column="1" x:Name="SynthShowPwdCheck" Content="显示" VerticalAlignment="Center" Margin="8,0,8,0"
+                                          Checked="OnSynthShowPwdChanged" Unchecked="OnSynthShowPwdChanged"/>
+                                <TextBlock Grid.Column="2" Text="留空默认为空密码" VerticalAlignment="Center" Foreground="#64748B" FontSize="11"/>
+                            </Grid>
+                            <Button Grid.Row="1" Grid.Column="2" Content="验证 / 载入" Click="OnSynthLoadPackWithPasswordClick" Margin="0,0,0,6" Width="130"/>
 
-                            <TextBlock Grid.Row="2" Grid.Column="0" Text="合成/复写策略：" VerticalAlignment="Center"/>
-                            <ComboBox Grid.Row="2" Grid.Column="1" x:Name="SynthReuseModeCombo" Margin="0,0,6,6" Padding="6,4" SelectedIndex="0">
+                            <TextBlock Grid.Row="2" Grid.Column="0" Text="目标 WOP 版本：" VerticalAlignment="Center"/>
+                            <ComboBox Grid.Row="2" Grid.Column="1" x:Name="SynthRecipeCombo" Margin="0,0,6,6" Padding="6,4" DisplayMemberPath="DisplayName" SelectionChanged="OnSynthCompatInputChanged"/>
+                            <Button Grid.Row="2" Grid.Column="2" Content="外部配方..." Click="OnImportSynthRecipe" Margin="0,0,0,6" Width="130"/>
+
+                            <TextBlock Grid.Row="3" Grid.Column="0" Text="合成/复写策略：" VerticalAlignment="Center"/>
+                            <ComboBox Grid.Row="3" Grid.Column="1" x:Name="SynthReuseModeCombo" Margin="0,0,6,6" Padding="6,4" SelectedIndex="0" SelectionChanged="OnSynthCompatInputChanged">
                                 <ComboBoxItem Tag="Smaller" Content="更小的体积（复用所有字节完全一致的文件 — 硬链接最多、额外占用最小）"/>
-                                <ComboBoxItem Tag="Compat" Content="更好的兼容性（仅复用完全一致的 3D 建模/贴图文件 — 引擎/地图/音效/UI 优先从补丁包独立释放）"/>
+                                <ComboBoxItem Tag="Compat" Content="更好的兼容性（仅复用完全一致的 3D 建模/贴图 — 同大版本跨热修高兼容）"/>
+                                <ComboBoxItem Tag="Absolute" Content="绝对兼容性（全量从补丁包独立释放 — 零联机依赖、跨任意大版本 100% 兼容）"/>
                             </ComboBox>
-                            <TextBlock Grid.Row="2" Grid.Column="2" x:Name="PackModeBadge" Text="" VerticalAlignment="Center" Foreground="#475569" FontSize="11" Margin="6,0,0,6"/>
+                            <TextBlock Grid.Row="3" Grid.Column="2" x:Name="PackModeBadge" Text="" VerticalAlignment="Center" Foreground="#475569" FontSize="11" Margin="6,0,0,6"/>
 
-                            <TextBlock Grid.Row="3" Grid.Column="0" Text="目标/当前 WOP：" VerticalAlignment="Center"/>
-                            <TextBox Grid.Row="3" Grid.Column="1" x:Name="TargetDirBox" Margin="0,0,6,6" TextChanged="OnTargetDirChanged"
+                            <TextBlock Grid.Row="4" Grid.Column="0" Text="目标/当前 WOP：" VerticalAlignment="Center"/>
+                            <TextBox Grid.Row="4" Grid.Column="1" x:Name="TargetDirBox" Margin="0,0,6,6" TextChanged="OnTargetDirChanged"
                                      ToolTip="全新合成请选空目录；使用升级/降级包时直接选你现有的 WOP 根目录即可原地更迭（自动保护 Save 与 Mod）！"/>
-                            <Button Grid.Row="3" Grid.Column="2" Content="选择目录..." Click="OnBrowseTargetDir" Margin="0,0,0,6" Width="130"/>
+                            <Button Grid.Row="4" Grid.Column="2" Content="选择目录..." Click="OnBrowseTargetDir" Margin="0,0,0,6" Width="130"/>
 
-                            <TextBlock Grid.Row="4" Grid.Column="0" Text="Save 存档/继承：" VerticalAlignment="Center"/>
-                            <ComboBox Grid.Row="4" Grid.Column="1" x:Name="SaveModeCombo" Margin="0,0,6,0" Padding="6,4" SelectedIndex="0" SelectionChanged="OnSynthSaveModeChanged">
+                            <TextBlock Grid.Row="5" Grid.Column="0" Text="Save 存档/继承：" VerticalAlignment="Center"/>
+                            <ComboBox Grid.Row="5" Grid.Column="1" x:Name="SaveModeCombo" Margin="0,0,6,0" Padding="6,4" SelectedIndex="0" SelectionChanged="OnSynthSaveModeChanged">
                                 <ComboBoxItem Tag="None" Content="不创建预设存档（保持空 Save 目录或保留已有存档）"/>
                                 <ComboBoxItem Tag="Inherit" Content="继承已有 WOP 存档（自动从旧版 WOP / 指定 Save 目录复制）"/>
                                 <ComboBoxItem Tag="InheritBackup" Content="继承已有 WOP 存档 + 原地升级前自动备份原 Save（推荐原地升级）"/>
                                 <ComboBoxItem Tag="StarterEmpty" Content="新建初始空存档（什么都没有，账号/密码：qwe123456）"/>
                                 <ComboBoxItem Tag="FullUnlock" Content="新建全解锁存档（全部载具/资源解锁，账号/密码：qwe123456）"/>
                             </ComboBox>
-                            <Button Grid.Row="4" Grid.Column="2" x:Name="CreateSaveOnlyBtn" Content="仅新建/继承存档" Click="OnCreateSaveOnlyClick" Width="130"/>
+                            <Button Grid.Row="5" Grid.Column="2" x:Name="CreateSaveOnlyBtn" Content="仅新建/继承存档" Click="OnCreateSaveOnlyClick" Width="130"/>
 
-                            <TextBlock Grid.Row="5" Grid.Column="0" x:Name="SynthSaveSourceLabel" Text="存档继承来源：" VerticalAlignment="Center" Visibility="Collapsed" Margin="0,6,0,0"/>
-                            <Grid Grid.Row="5" Grid.Column="1" x:Name="SynthSaveSourcePanel" Visibility="Collapsed" Margin="0,6,6,0">
+                            <TextBlock Grid.Row="6" Grid.Column="0" x:Name="SynthSaveSourceLabel" Text="存档继承来源：" VerticalAlignment="Center" Visibility="Collapsed" Margin="0,6,0,0"/>
+                            <Grid Grid.Row="6" Grid.Column="1" x:Name="SynthSaveSourcePanel" Visibility="Collapsed" Margin="0,6,6,0">
                                 <Grid.ColumnDefinitions>
                                     <ColumnDefinition Width="*"/>
                                     <ColumnDefinition Width="Auto"/>
@@ -117,7 +137,7 @@
                                 <TextBlock Grid.Column="1" x:Name="SynthSaveAccountsHint" Text="" VerticalAlignment="Center" Margin="8,0,6,0" Foreground="#0F766E" FontSize="11.5"/>
                                 <Button Grid.Column="2" Content="复选账号..." Click="OnSynthSelectSaveAccountsClick" Padding="8,2" FontSize="11.5" ToolTip="打开窗口复选需要继承的 Save 账号"/>
                             </Grid>
-                            <Button Grid.Row="5" Grid.Column="2" x:Name="SynthSaveSourceBtn" Content="选择存档源..." Click="OnBrowseSynthSaveSource" Width="130" Visibility="Collapsed" Margin="0,6,0,0"/>
+                            <Button Grid.Row="6" Grid.Column="2" x:Name="SynthSaveSourceBtn" Content="选择存档源..." Click="OnBrowseSynthSaveSource" Width="130" Visibility="Collapsed" Margin="0,6,0,0"/>
                         </Grid>
                     </GroupBox>
 
@@ -183,13 +203,31 @@
                         </StackPanel>
                     </Border>
 
+                    <!-- Version Compatibility Evaluation Banner -->
+                    <Border Grid.Row="3" x:Name="CompatBannerBorder" Background="#F0FDF4" BorderBrush="#86EFAC" BorderThickness="1" CornerRadius="6" Padding="10,7" Margin="0,0,0,8">
+                        <DockPanel>
+                            <StackPanel Orientation="Horizontal" DockPanel.Dock="Left" VerticalAlignment="Center" Margin="0,0,10,0">
+                                <Border x:Name="CompatGradeBadge" Background="#059669" CornerRadius="5" Padding="8,3" VerticalAlignment="Center">
+                                    <TextBlock x:Name="CompatGradeBadgeText" Text="兼容性待评" Foreground="White" FontSize="12" FontWeight="Bold"/>
+                                </Border>
+                            </StackPanel>
+                            <StackPanel Orientation="Horizontal" DockPanel.Dock="Right" VerticalAlignment="Center" Margin="8,0,0,0">
+                                <Button x:Name="CompatDetailBtn" Content="详细报告..." Click="OnCompatDetailClick" Padding="9,3" FontSize="11.5" Margin="0,0,6,0"
+                                        ToolTip="打开版本兼容性评价详情窗口（含分资产类别兼容率与三档策略横向对比）"/>
+                                <Button x:Name="CompatExactBtn" Content="精准实测" Click="OnCompatExactEvalClick" Background="#0F766E" Foreground="White" FontWeight="SemiBold" Padding="9,3" FontSize="11.5"
+                                        ToolTip="扫描本地客户端并逐文件实测现有客户端版本到目标版本的精确兼容率"/>
+                            </StackPanel>
+                            <TextBlock x:Name="CompatBannerText" Text="正在根据本地客户端版本与目标配方自动评估兼容性..." TextWrapping="Wrap" VerticalAlignment="Center" Foreground="#14532D" FontSize="12"/>
+                        </DockPanel>
+                    </Border>
+
                     <!-- Plan Summary Banner -->
-                    <Border Grid.Row="3" x:Name="PlanSummaryBorder" Background="#EFF6FF" BorderBrush="#BFDBFE" BorderThickness="1" CornerRadius="6" Padding="10,8" Margin="0,0,0,8">
+                    <Border Grid.Row="4" x:Name="PlanSummaryBorder" Background="#EFF6FF" BorderBrush="#BFDBFE" BorderThickness="1" CornerRadius="6" Padding="10,8" Margin="0,0,0,8">
                         <TextBlock x:Name="PlanSummaryText" Text="支持两种场景：① 合成离线版：选在线版目录 + 在线合成包 + 新目录；② 升级/降级已有 WOP：选升级/降级包 + 将“目标/当前 WOP”指向现有 WOP 目录即可自动原地更迭！" TextWrapping="Wrap" Foreground="#1E3A8A"/>
                     </Border>
 
                     <!-- Log -->
-                    <TextBox Grid.Row="4" x:Name="SynthLogBox" IsReadOnly="True" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Auto"
+                    <TextBox Grid.Row="5" x:Name="SynthLogBox" IsReadOnly="True" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Auto"
                              FontFamily="Consolas" FontSize="12" Background="#0F172A" Foreground="#E2E8F0" Padding="8" TextWrapping="NoWrap"/>
                 </Grid>
             </TabItem>
@@ -251,6 +289,7 @@
                                                 <RowDefinition Height="Auto"/>
                                                 <RowDefinition Height="Auto"/>
                                                 <RowDefinition Height="Auto"/>
+                                                <RowDefinition Height="Auto"/>
                                             </Grid.RowDefinitions>
                                             <Grid.ColumnDefinitions>
                                                 <ColumnDefinition Width="138"/>
@@ -267,10 +306,14 @@
                                                      ToolTip="例如：作者信息、包含的AI补丁/涂装说明等"/>
 
                                             <TextBlock Grid.Row="2" Grid.Column="0" Text="打包复用策略：" VerticalAlignment="Center"/>
-                                            <ComboBox Grid.Row="2" Grid.Column="1" Grid.ColumnSpan="2" x:Name="PackReuseModeCombo" Margin="0,0,0,5" Padding="6,3" SelectedIndex="0">
-                                                <ComboBoxItem Tag="Smaller" Content="更小的体积（跳过联机版中所有完全一致的文件 — 包体最小）"/>
-                                                <ComboBoxItem Tag="Compat" Content="更好的兼容性（仅跳过完全一致的 3D 建模/贴图 .grp/.dxp.bin — 地图/音效/UI/DLL 全部打入包内）"/>
-                                            </ComboBox>
+                                            <StackPanel Grid.Row="2" Grid.Column="1" Grid.ColumnSpan="2" Margin="0,0,0,5">
+                                                <ComboBox x:Name="PackReuseModeCombo" Padding="6,3" SelectedIndex="0" SelectionChanged="OnPackReuseModeChanged">
+                                                    <ComboBoxItem Tag="Smaller" Content="更小的体积（跳过联机版中所有完全一致的文件 — 包体最小，适合同小版本）"/>
+                                                    <ComboBoxItem Tag="Compat" Content="更好的兼容性（仅跳过一致的 3D 建模/贴图 .grp/.dxp.bin — 同大版本跨热修高兼容）"/>
+                                                    <ComboBoxItem Tag="Absolute" Content="绝对兼容性（不依赖联机版，全量独立打包 — 跨任意大版本 100% 兼容，建议开启分卷）"/>
+                                                </ComboBox>
+                                                <TextBlock x:Name="PackReuseModeHintText" Text="" Foreground="#0F766E" FontSize="11" Margin="2,3,0,0" Visibility="Collapsed" TextWrapping="Wrap"/>
+                                            </StackPanel>
 
                                             <TextBlock Grid.Row="3" Grid.Column="0" Text="复用已有配方(可选)：" VerticalAlignment="Center"/>
                                             <TextBox Grid.Row="3" Grid.Column="1" x:Name="PackExistingRecipeBox" Margin="0,0,6,5"/>
@@ -281,7 +324,7 @@
                                             <Button Grid.Row="4" Grid.Column="2" Content="另存为..." Click="OnPackBrowseOutput" Margin="0,0,0,5" Width="110"/>
 
                                             <TextBlock Grid.Row="5" Grid.Column="0" Text="分卷大小 (文件系统)：" VerticalAlignment="Center"/>
-                                            <StackPanel Grid.Row="5" Grid.Column="1" Grid.ColumnSpan="2" Orientation="Horizontal">
+                                            <StackPanel Grid.Row="5" Grid.Column="1" Grid.ColumnSpan="2" Orientation="Horizontal" Margin="0,0,0,5">
                                                 <ComboBox x:Name="PackSplitCombo" Width="340" SelectedIndex="0" SelectionChanged="OnPackSplitChanged" Padding="6,3">
                                                     <ComboBoxItem Tag="auto" Content="自动适配文件系统（FAT32 自动 ≤3800 MB 分卷，其他单文件）"/>
                                                     <ComboBoxItem Tag="0" Content="不分卷（单文件 .wtpack，需 NTFS / exFAT）"/>
@@ -293,6 +336,22 @@
                                                 <TextBox x:Name="PackSplitCustomMbBox" Width="80" Margin="8,0,4,0" Text="2000" IsEnabled="False" VerticalContentAlignment="Center"/>
                                                 <TextBlock Text="MB" VerticalAlignment="Center" Foreground="#64748B"/>
                                             </StackPanel>
+
+                                            <TextBlock Grid.Row="6" Grid.Column="0" Text="补丁包密码(可选)：" VerticalAlignment="Center"/>
+                                            <Grid Grid.Row="6" Grid.Column="1" Grid.ColumnSpan="2">
+                                                <Grid.ColumnDefinitions>
+                                                    <ColumnDefinition Width="280"/>
+                                                    <ColumnDefinition Width="Auto"/>
+                                                    <ColumnDefinition Width="*"/>
+                                                </Grid.ColumnDefinitions>
+                                                <PasswordBox Grid.Column="0" x:Name="PackCreatePasswordBox" Padding="5,3"
+                                                             ToolTip="设置后将使用 AES-256 加密整个补丁包；留空则不加密（默认空密码）"/>
+                                                <TextBox Grid.Column="0" x:Name="PackCreatePasswordPlainBox" Padding="5,3" Visibility="Collapsed"
+                                                         ToolTip="设置后将使用 AES-256 加密整个补丁包；留空则不加密（默认空密码）"/>
+                                                <CheckBox Grid.Column="1" x:Name="PackCreateShowPwdCheck" Content="显示密码" VerticalAlignment="Center" Margin="8,0,10,0"
+                                                          Checked="OnPackCreateShowPwdChanged" Unchecked="OnPackCreateShowPwdChanged"/>
+                                                <TextBlock Grid.Column="2" Text="留空表示无密码；设置后使用时需输入相同密码" VerticalAlignment="Center" Foreground="#64748B" FontSize="11"/>
+                                            </Grid>
                                         </Grid>
                                     </GroupBox>
 
@@ -365,6 +424,7 @@
                                                 <RowDefinition Height="Auto"/>
                                                 <RowDefinition Height="Auto"/>
                                                 <RowDefinition Height="Auto"/>
+                                                <RowDefinition Height="Auto"/>
                                             </Grid.RowDefinitions>
                                             <Grid.ColumnDefinitions>
                                                 <ColumnDefinition Width="138"/>
@@ -400,7 +460,7 @@
                                             <Button Grid.Row="4" Grid.Column="2" Content="另存为..." Click="OnDeltaBrowseOut" Margin="0,0,0,5" Width="172"/>
 
                                             <TextBlock Grid.Row="5" Grid.Column="0" Text="分卷大小 (文件系统)：" VerticalAlignment="Center"/>
-                                            <StackPanel Grid.Row="5" Grid.Column="1" Grid.ColumnSpan="2" Orientation="Horizontal">
+                                            <StackPanel Grid.Row="5" Grid.Column="1" Grid.ColumnSpan="2" Orientation="Horizontal" Margin="0,0,0,5">
                                                 <ComboBox x:Name="DeltaSplitCombo" Width="340" SelectedIndex="0" SelectionChanged="OnDeltaSplitChanged" Padding="6,3">
                                                     <ComboBoxItem Tag="auto" Content="自动适配文件系统（FAT32 自动 ≤3800 MB 分卷，其他单文件）"/>
                                                     <ComboBoxItem Tag="0" Content="不分卷（单文件 .wtpack）"/>
@@ -412,6 +472,22 @@
                                                 <TextBox x:Name="DeltaSplitCustomMbBox" Width="80" Margin="8,0,4,0" Text="2000" IsEnabled="False" VerticalContentAlignment="Center"/>
                                                 <TextBlock Text="MB" VerticalAlignment="Center" Foreground="#64748B"/>
                                             </StackPanel>
+
+                                            <TextBlock Grid.Row="6" Grid.Column="0" Text="升级包密码(可选)：" VerticalAlignment="Center"/>
+                                            <Grid Grid.Row="6" Grid.Column="1" Grid.ColumnSpan="2">
+                                                <Grid.ColumnDefinitions>
+                                                    <ColumnDefinition Width="280"/>
+                                                    <ColumnDefinition Width="Auto"/>
+                                                    <ColumnDefinition Width="*"/>
+                                                </Grid.ColumnDefinitions>
+                                                <PasswordBox Grid.Column="0" x:Name="DeltaCreatePasswordBox" Padding="5,3"
+                                                             ToolTip="设置后将使用 AES-256 加密升级/降级包；留空则不加密（默认空密码）"/>
+                                                <TextBox Grid.Column="0" x:Name="DeltaCreatePasswordPlainBox" Padding="5,3" Visibility="Collapsed"
+                                                         ToolTip="设置后将使用 AES-256 加密升级/降级包；留空则不加密（默认空密码）"/>
+                                                <CheckBox Grid.Column="1" x:Name="DeltaCreateShowPwdCheck" Content="显示密码" VerticalAlignment="Center" Margin="8,0,10,0"
+                                                          Checked="OnDeltaCreateShowPwdChanged" Unchecked="OnDeltaCreateShowPwdChanged"/>
+                                                <TextBlock Grid.Column="2" Text="留空表示无密码；设置后使用时需输入相同密码" VerticalAlignment="Center" Foreground="#64748B" FontSize="11"/>
+                                            </Grid>
                                         </Grid>
                                     </GroupBox>
 
@@ -502,6 +578,7 @@
                                                 <RowDefinition Height="Auto"/>
                                                 <RowDefinition Height="Auto"/>
                                                 <RowDefinition Height="Auto"/>
+                                                <RowDefinition Height="Auto"/>
                                             </Grid.RowDefinitions>
                                             <Grid.ColumnDefinitions>
                                                 <ColumnDefinition Width="138"/>
@@ -517,18 +594,35 @@
                                             <TextBox Grid.Row="1" Grid.Column="1" x:Name="MigratePatchBox" Margin="0,0,6,5"/>
                                             <Button Grid.Row="1" Grid.Column="2" Content="浏览包/分卷..." Click="OnMigrateBrowsePatch" Margin="0,0,0,5" Width="125"/>
 
-                                            <TextBlock Grid.Row="2" Grid.Column="0" Text="更迭方式：" VerticalAlignment="Center"/>
-                                            <StackPanel Grid.Row="2" Grid.Column="1" Grid.ColumnSpan="2" Orientation="Horizontal" Margin="0,0,0,5">
+                                            <TextBlock Grid.Row="2" Grid.Column="0" Text="升级 / 降级包密码：" VerticalAlignment="Center"/>
+                                            <Grid Grid.Row="2" Grid.Column="1" Margin="0,0,6,5">
+                                                <Grid.ColumnDefinitions>
+                                                    <ColumnDefinition Width="*"/>
+                                                    <ColumnDefinition Width="Auto"/>
+                                                    <ColumnDefinition Width="Auto"/>
+                                                </Grid.ColumnDefinitions>
+                                                <PasswordBox Grid.Column="0" x:Name="MigratePatchPasswordBox" Padding="5,3" KeyDown="OnMigratePatchPasswordKeyDown"
+                                                             ToolTip="如果升级/降级包设置了密码请在此输入；不输入默认为空密码"/>
+                                                <TextBox Grid.Column="0" x:Name="MigratePatchPasswordPlainBox" Padding="5,3" Visibility="Collapsed" KeyDown="OnMigratePatchPasswordKeyDown"
+                                                         ToolTip="如果升级/降级包设置了密码请在此输入；不输入默认为空密码"/>
+                                                <CheckBox Grid.Column="1" x:Name="MigrateShowPwdCheck" Content="显示" VerticalAlignment="Center" Margin="8,0,8,0"
+                                                          Checked="OnMigrateShowPwdChanged" Unchecked="OnMigrateShowPwdChanged"/>
+                                                <TextBlock Grid.Column="2" Text="留空默认为空密码" VerticalAlignment="Center" Foreground="#64748B" FontSize="11"/>
+                                            </Grid>
+                                            <Button Grid.Row="2" Grid.Column="2" Content="验证 / 载入" Click="OnMigrateLoadPatchWithPasswordClick" Margin="0,0,0,5" Width="125"/>
+
+                                            <TextBlock Grid.Row="3" Grid.Column="0" Text="更迭方式：" VerticalAlignment="Center"/>
+                                            <StackPanel Grid.Row="3" Grid.Column="1" Grid.ColumnSpan="2" Orientation="Horizontal" Margin="0,0,0,5">
                                                 <RadioButton x:Name="MigrateInPlaceRadio" Content="原地直接更迭（修改当前目录，保留 Save/Mod，不污染正版硬链接）" IsChecked="True" Checked="OnMigrateModeChanged" VerticalAlignment="Center" Margin="0,0,14,0"/>
                                                 <RadioButton x:Name="MigrateNewDirRadio" Content="输出到新目录（硬链接双版本共存）" Checked="OnMigrateModeChanged" VerticalAlignment="Center"/>
                                             </StackPanel>
 
-                                            <TextBlock Grid.Row="3" Grid.Column="0" Text="新版本输出目录：" VerticalAlignment="Center"/>
-                                            <TextBox Grid.Row="3" Grid.Column="1" x:Name="MigrateNewTargetBox" IsEnabled="False" Margin="0,0,6,5"/>
-                                            <Button Grid.Row="3" Grid.Column="2" x:Name="MigrateNewTargetBtn" Content="选择新目录..." IsEnabled="False" Click="OnMigrateBrowseNewTarget" Margin="0,0,0,5" Width="125"/>
+                                            <TextBlock Grid.Row="4" Grid.Column="0" Text="新版本输出目录：" VerticalAlignment="Center"/>
+                                            <TextBox Grid.Row="4" Grid.Column="1" x:Name="MigrateNewTargetBox" IsEnabled="False" Margin="0,0,6,5"/>
+                                            <Button Grid.Row="4" Grid.Column="2" x:Name="MigrateNewTargetBtn" Content="选择新目录..." IsEnabled="False" Click="OnMigrateBrowseNewTarget" Margin="0,0,0,5" Width="125"/>
 
-                                            <TextBlock Grid.Row="4" Grid.Column="0" Text="存档继承选项：" VerticalAlignment="Center"/>
-                                            <Grid Grid.Row="4" Grid.Column="1" Margin="0,0,6,0">
+                                            <TextBlock Grid.Row="5" Grid.Column="0" Text="存档继承选项：" VerticalAlignment="Center"/>
+                                            <Grid Grid.Row="5" Grid.Column="1" Margin="0,0,6,0">
                                                 <Grid.ColumnDefinitions>
                                                     <ColumnDefinition Width="*"/>
                                                     <ColumnDefinition Width="Auto"/>
@@ -543,12 +637,12 @@
                                                 </ComboBox>
                                                 <TextBlock Grid.Column="1" x:Name="MigrateSaveAccountsHint" Text="" VerticalAlignment="Center" Margin="8,0,0,0" Foreground="#0F766E" FontSize="11.5" MaxWidth="175" TextTrimming="CharacterEllipsis"/>
                                             </Grid>
-                                            <Button Grid.Row="4" Grid.Column="2" x:Name="MigrateSelectAccountsBtn" Content="复选账号..." Click="OnMigrateSelectSaveAccountsClick" Width="125" ToolTip="打开窗口复选需要继承的 Save 账号（默认继承全部）"/>
+                                            <Button Grid.Row="5" Grid.Column="2" x:Name="MigrateSelectAccountsBtn" Content="复选账号..." Click="OnMigrateSelectSaveAccountsClick" Width="125" ToolTip="打开窗口复选需要继承的 Save 账号（默认继承全部）"/>
 
-                                            <TextBlock Grid.Row="5" Grid.Column="0" x:Name="MigrateCustomSaveLabel" Text="外部存档来源：" VerticalAlignment="Center" Visibility="Collapsed" Margin="0,5,0,0"/>
-                                            <TextBox Grid.Row="5" Grid.Column="1" x:Name="MigrateCustomSaveSourceBox" Visibility="Collapsed" Margin="0,5,6,0" TextChanged="OnMigrateWopOrSaveChanged"
+                                            <TextBlock Grid.Row="6" Grid.Column="0" x:Name="MigrateCustomSaveLabel" Text="外部存档来源：" VerticalAlignment="Center" Visibility="Collapsed" Margin="0,5,0,0"/>
+                                            <TextBox Grid.Row="6" Grid.Column="1" x:Name="MigrateCustomSaveSourceBox" Visibility="Collapsed" Margin="0,5,6,0" TextChanged="OnMigrateWopOrSaveChanged"
                                                      ToolTip="可选择任意旧版 WOP 根目录、Save 目录或单个账号文件夹"/>
-                                            <Button Grid.Row="5" Grid.Column="2" x:Name="MigrateCustomSaveBtn" Content="选择存档源..." Click="OnMigrateBrowseCustomSave" Visibility="Collapsed" Width="125" Margin="0,5,0,0"/>
+                                            <Button Grid.Row="6" Grid.Column="2" x:Name="MigrateCustomSaveBtn" Content="选择存档源..." Click="OnMigrateBrowseCustomSave" Visibility="Collapsed" Width="125" Margin="0,5,0,0"/>
                                         </Grid>
                                     </GroupBox>
 
@@ -766,9 +860,10 @@
                             2. 双向升级 / 降级包：支持输入两个 WOP 目录或两个 .wtpack 包自动提取增量（含需删除的旧文件清单）；点一次“交换源/目标”即可同时制作升级包与降级包。<LineBreak/>
                             3. 安全版本更迭与存档继承：应用升级/降级包时支持“原地更迭”或“新目录双版本共存”，内置存档继承选项（支持原地保留、升级前自动备份原 Save、新目录自动复制 Save/native 存档/config.blk/Mod，或从外部旧版 WOP 目录继承）。<LineBreak/>
                             4. 高级差异文件搜索与保留：制作在线合成包、制作升级/降级包以及 WOP 版本更迭界面均内置“高级选项”，支持一键扫描所有差异文件、按路径/通配符/类型实时搜索，并逐项或批量选择是否保留。<LineBreak/>
-                            5. 双复用策略：支持“更小体积（复用所有一致文件）”与“更好兼容性（仅复用完全一致的 3D 建模/贴图 .grp/.dxp.bin）”。<LineBreak/>
-                            6. 多文件系统与分卷支持：制作 .wtpack 或差分包时支持按 FAT32（≤3800 MB）/ 网盘（1900 MB）/ 自定义大小直接生成 .wtpack.001/.002... 分卷；合成、更迭、差分与校验均可直接 O(1) 随机读取分卷（含 7-Zip 原始分卷及仅存储模式的 .zip/.zip.001），全程无需合并或产生 &gt;4GB 临时文件，并在 exFAT / FAT32 上自动适配复制模式。<LineBreak/>
-                            7. 校验与修复：支持软件内置 SHA 表与外部导入，底层预留远程 HTTP 对象仓接口以支持未来联网按需拉取。
+                            5. 三档复用与兼容策略：支持“更小体积（复用全部一致文件）”、“更好兼容性（仅复用一致的 3D 建模/贴图，同大版本跨热修高兼容）”与“绝对兼容性（全量独立打包/释放，零联机版依赖，跨任意大版本 100% 兼容）”。<LineBreak/>
+                            6. 版本兼容性评价系统：自动检测本地游戏客户端版本与目标 WOP 引擎版本的跨度（同版本 / 同大版本热修 / 跨大版本）及高清包状态，实时给出 S~D 级综合评分，支持逐文件精准实测与三档策略横向适配对比。<LineBreak/>
+                            7. 多文件系统与分卷支持：制作 .wtpack 或差分包时支持按 FAT32（≤3800 MB）/ 网盘（1900 MB）/ 自定义大小直接生成 .wtpack.001/.002... 分卷；合成、更迭、差分与校验均可直接 O(1) 随机读取分卷（含 7-Zip 原始分卷及仅存储模式的 .zip/.zip.001），全程无需合并或产生 &gt;4GB 临时文件，并在 exFAT / FAT32 上自动适配复制模式。<LineBreak/>
+                            8. 校验与修复：支持软件内置 SHA 表与外部导入，底层预留远程 HTTP 对象仓接口以支持未来联网按需拉取。
                         </TextBlock>
                     </StackPanel>
                 </ScrollViewer>
@@ -785,7 +880,7 @@
                                     <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
                                         <TextBlock Text="WtSynth" Foreground="White" FontSize="24" FontWeight="Bold" VerticalAlignment="Center"/>
                                         <Border Background="#2563EB" CornerRadius="5" Padding="8,3" Margin="12,0,0,0" VerticalAlignment="Center">
-                                            <TextBlock Text="V1.0.2" Foreground="White" FontSize="12" FontWeight="SemiBold"/>
+                                            <TextBlock Text="V1.0.3" Foreground="White" FontSize="12" FontWeight="SemiBold"/>
                                         </Border>
                                     </StackPanel>
                                     <TextBlock Text="战争雷霆离线版多版本打包 · 合成 · 升降级 · 完整性校验工具" Foreground="#CBD5E1" FontSize="13" Margin="0,6,0,0"/>
@@ -820,7 +915,7 @@
                                     <TextBlock Grid.Row="0" Grid.Column="1" Text="WtSynth（WT_Synth）" Foreground="#0F172A" FontWeight="SemiBold" Margin="0,0,0,10" VerticalAlignment="Center"/>
 
                                     <TextBlock Grid.Row="1" Grid.Column="0" Text="当前版本：" Foreground="#64748B" Margin="0,0,0,10" VerticalAlignment="Center"/>
-                                    <TextBlock Grid.Row="1" Grid.Column="1" Text="V1.0.2" Foreground="#0F172A" FontWeight="SemiBold" Margin="0,0,0,10" VerticalAlignment="Center"/>
+                                    <TextBlock Grid.Row="1" Grid.Column="1" Text="V1.0.3" Foreground="#0F172A" FontWeight="SemiBold" Margin="0,0,0,10" VerticalAlignment="Center"/>
 
                                     <TextBlock Grid.Row="2" Grid.Column="0" Text="开发者：" Foreground="#64748B" Margin="0,0,0,10" VerticalAlignment="Center"/>
                                     <TextBlock Grid.Row="2" Grid.Column="1" Text="OhmDazzle 开发" Foreground="#0F172A" FontWeight="SemiBold" Margin="0,0,0,10" VerticalAlignment="Center"/>
@@ -853,7 +948,7 @@
                             </StackPanel>
                         </Border>
 
-                        <TextBlock Text="Copyright © 2026 OhmDazzle · WtSynth V1.0.2" HorizontalAlignment="Center" Foreground="#64748B" FontSize="12" Margin="0,2,0,8"/>
+                        <TextBlock Text="Copyright © 2026 OhmDazzle · WtSynth V1.0.3" HorizontalAlignment="Center" Foreground="#64748B" FontSize="12" Margin="0,2,0,8"/>
                     </StackPanel>
                 </ScrollViewer>
             </TabItem>

@@ -34,6 +34,7 @@ internal static class Program
                 "verify" => await CmdVerifyAsync(rest),
                 "sha-export" => CmdShaExport(rest),
                 "inspect-pack" => CmdInspectPack(rest),
+                "compat" => await CmdCompatAsync(rest),
                 "matrix" => await CmdMatrixAsync(rest),
                 "init-save" => CmdInitSave(rest),
                 "discover" => CmdDiscover(),
@@ -61,21 +62,24 @@ internal static class Program
 
             Commands:
               ingest       --wop <dir> --out <recipe.wtrecipe.json> [--out-br <file.wtrecipe.br>] [--out-sha <file.sha256>] [--version <ver>]
-              pack         --wop <dir> [--recipe <file>] [--online <dir> ...] --out <file.wtpack> [--reuse-mode smaller|compat] [--split-size auto|0|fat32|1900M|3800M] [--custom-version <text>] [--pack-desc <text>] [--include-infantry] [--exclude-pattern <pat>] [--level fastest|optimal|none]
-              diff-pack    --from <wop-dir|.wtpack|.wtpack.001> --to <wop-dir|.wtpack|.wtpack.001> --out <delta.wtpack> [--split-size auto|0|fat32|1900M|3800M] [--custom-version <text>] [--pack-desc <text>] [--include-infantry] [--keep-deleted] [--exclude-pattern <pat>] [--level fastest|optimal|none]
+              pack         --wop <dir> [--recipe <file>] [--online <dir> ...] --out <file.wtpack> [--password <pwd>] [--reuse-mode smaller|compat|absolute] [--split-size auto|0|fat32|1900M|3800M] [--custom-version <text>] [--pack-desc <text>] [--include-infantry] [--exclude-pattern <pat>] [--level fastest|optimal|none]
+              diff-pack    --from <wop-dir|.wtpack|.wtpack.001> --to <wop-dir|.wtpack|.wtpack.001> --out <delta.wtpack> [--password <pwd>] [--from-password <pwd>] [--to-password <pwd>] [--split-size auto|0|fat32|1900M|3800M] [--custom-version <text>] [--pack-desc <text>] [--include-infantry] [--keep-deleted] [--exclude-pattern <pat>] [--level fastest|optimal|none]
               split-pack   --in <file.wtpack|.wtpack.001|.zip|.zip.001> --out <out.wtpack> [--split-size 3800M|fat32|1900M|1G]
               merge-pack   --in <file.wtpack.001|.zip|.zip.001> --out <single.wtpack>
-              apply-patch  --wop <current-wop-dir> --patch <delta.wtpack|.wtpack.001> [--target <out-dir>] [--donor <online-dir> ...] [--include-infantry] [--copy] [--inherit-save] [--save-source <dir>] [--backup-save] [--keep-deleted] [--clean-extra] [--keep-pattern <pat>] [--dry-run]
-              plan         --donor <dir> [--donor <dir> ...] [--pack <file.wtpack|.wtpack.001>] [--recipe <file>] --target <dir> [--reuse-mode smaller|compat] [--include-infantry] [--copy]
-              synthesize   --donor <dir> [--donor <dir> ...] [--pack <file.wtpack|.wtpack.001>] [--recipe <file>] --target <dir> [--reuse-mode smaller|compat] [--include-infantry] [--copy] [--repair] [--overwrite-config] [--save-mode none|empty|full] [--overwrite-save]
+              apply-patch  --wop <current-wop-dir> --patch <delta.wtpack|.wtpack.001> [--password <pwd>] [--target <out-dir>] [--donor <online-dir> ...] [--include-infantry] [--copy] [--inherit-save] [--save-source <dir>] [--backup-save] [--keep-deleted] [--clean-extra] [--keep-pattern <pat>] [--dry-run]
+              plan         --donor <dir> [--donor <dir> ...] [--pack <file.wtpack|.wtpack.001>] [--password <pwd>] [--recipe <file>] --target <dir> [--reuse-mode smaller|compat|absolute] [--include-infantry] [--copy]
+              synthesize   --donor <dir> [--donor <dir> ...] [--pack <file.wtpack|.wtpack.001>] [--password <pwd>] [--recipe <file>] --target <dir> [--reuse-mode smaller|compat|absolute] [--include-infantry] [--copy] [--repair] [--overwrite-config] [--save-mode none|empty|full] [--overwrite-save]
               init-save    --target <wop-dir> --mode empty|full [--overwrite]
-              verify       --recipe <file.wtrecipe.json|.br|.wtpack|.wtpack.001|.sha256> --target <dir> [--mode quick|full] [--strict-user] [--out-json <report.json>]
-              sha-export   --recipe <file> --out <file.sha256> [--exclude-optional]
-              inspect-pack --pack <file.wtpack|.wtpack.001|.zip|.zip.001>
+              verify       --recipe <file.wtrecipe.json|.br|.wtpack|.wtpack.001|.sha256> [--password <pwd>] --target <dir> [--mode quick|full] [--strict-user] [--out-json <report.json>]
+              sha-export   --recipe <file> [--password <pwd>] --out <file.sha256> [--exclude-optional]
+              inspect-pack --pack <file.wtpack|.wtpack.001|.zip|.zip.001> [--password <pwd>]
+              compat       [--donor <dir> ...] [--pack <file.wtpack|.wtpack.001>] [--password <pwd>] [--recipe <file>] [--reuse-mode smaller|compat|absolute] [--include-infantry] [--quick] [--out-json <report.json>]
               matrix       --recipe <file> [--recipe ...] --donor <dir> [--donor ...]
               discover     Auto-discover local Steam / Gaijin War Thunder installations
             """);
     }
+
+    private const string FlagSentinel = "\0__WT_FLAG__";
 
     private static Dictionary<string, List<string>> ParseArgs(string[] args)
     {
@@ -97,7 +101,7 @@ internal static class Program
                 }
                 else
                 {
-                    list.Add("true");
+                    list.Add(FlagSentinel);
                 }
             }
         }
@@ -106,19 +110,19 @@ internal static class Program
 
     private static string RequireArg(Dictionary<string, List<string>> map, string key)
     {
-        if (!map.TryGetValue(key, out var list) || list.Count == 0 || list[0] == "true")
+        if (!map.TryGetValue(key, out var list) || list.Count == 0 || list[0] == FlagSentinel)
             throw new ArgumentException($"Missing required option --{key}");
         return list[0];
     }
 
     private static string? OptionalArg(Dictionary<string, List<string>> map, string key)
-        => map.TryGetValue(key, out var list) && list.Count > 0 && list[0] != "true" ? list[0] : null;
+        => map.TryGetValue(key, out var list) && list.Count > 0 && list[0] != FlagSentinel ? list[0] : null;
 
     private static bool HasFlag(Dictionary<string, List<string>> map, string key)
         => map.ContainsKey(key);
 
     private static List<string> MultiArg(Dictionary<string, List<string>> map, string key)
-        => map.TryGetValue(key, out var list) ? list.Where(x => x != "true").ToList() : new List<string>();
+        => map.TryGetValue(key, out var list) ? list.Where(x => x != FlagSentinel).ToList() : new List<string>();
 
     private static IProgress<ProgressUpdate> CreateConsoleProgress()
     {
@@ -176,6 +180,7 @@ internal static class Program
 
     private static ReuseMode ParseReuseMode(string? s) => (s ?? "smaller").ToLowerInvariant() switch
     {
+        "absolute" or "abs" or "standalone" or "full" or "cross-major" => ReuseMode.AbsoluteCompatibilityStandalone,
         "compat" or "compatibility" or "models" or "models-only" => ReuseMode.BetterCompatibilityModelsOnly,
         _ => ReuseMode.SmallerSizeAllMatching
     };
@@ -194,6 +199,7 @@ internal static class Program
         string levelStr = OptionalArg(map, "level") ?? "fastest";
         string splitSpec = OptionalArg(map, "split-size") ?? "auto";
         long maxVolumeBytes = FileSystemHelper.ParseSplitSize(splitSpec, outPack);
+        string? password = OptionalArg(map, "password");
         string? cacheDir = OptionalArg(map, "cache-dir");
         string? excludePattern = OptionalArg(map, "exclude-pattern");
         DiffRetentionSelection? diffSelection = !string.IsNullOrWhiteSpace(excludePattern)
@@ -234,17 +240,24 @@ internal static class Program
         }
 
         var onlinePools = new List<DonorPool>();
-        for (int i = 0; i < onlineDirs.Count; i++)
+        if (reuseMode == ReuseMode.AbsoluteCompatibilityStandalone)
         {
-            Console.WriteLine($"[pack] Scanning reference online donor #{i + 1}: {onlineDirs[i]}");
-            var pool = new DonorPool();
-            string? cachePath = cacheDir != null ? Path.Combine(cacheDir, $"donor_cache_{i}.json") : null;
-            await pool.AddDonorDirectoryAsync(onlineDirs[i], cacheFilePath: cachePath, progress: CreateConsoleProgress());
-            onlinePools.Add(pool);
+            Console.WriteLine("[pack] AbsoluteCompatibilityStandalone mode: skipping reference online donor diff; packing 100% of required files independently.");
+        }
+        else
+        {
+            for (int i = 0; i < onlineDirs.Count; i++)
+            {
+                Console.WriteLine($"[pack] Scanning reference online donor #{i + 1}: {onlineDirs[i]}");
+                var pool = new DonorPool();
+                string? cachePath = cacheDir != null ? Path.Combine(cacheDir, $"donor_cache_{i}.json") : null;
+                await pool.AddDonorDirectoryAsync(onlineDirs[i], cacheFilePath: cachePath, progress: CreateConsoleProgress());
+                onlinePools.Add(pool);
+            }
         }
 
         string splitLabel = maxVolumeBytes > 0 ? Hashing.FormatBytes(maxVolumeBytes) : "single-file";
-        Console.WriteLine($"[pack] Building .wtpack (reuseMode={reuseMode}, split={splitLabel}, includeInfantry={includeInfantry}, level={level}) -> {outPack}");
+        Console.WriteLine($"[pack] Building .wtpack (reuseMode={reuseMode}, split={splitLabel}, encrypted={!string.IsNullOrEmpty(password)}, includeInfantry={includeInfantry}, level={level}) -> {outPack}");
         var res = await Packager.BuildPackageAsync(
             wopSources,
             onlinePools,
@@ -254,11 +267,13 @@ internal static class Program
             compressionLevel: level,
             description: packDesc,
             maxVolumeBytes: maxVolumeBytes,
+            password: password,
             diffSelection: diffSelection,
             progress: CreateConsoleProgress());
 
         Console.WriteLine("\nPack Build Complete:");
         Console.WriteLine($"  Output Package    : {res.OutputPath}");
+        Console.WriteLine($"  Password Protected: {(res.IsEncrypted ? "Yes (AES-256)" : "No")}");
         if (res.VolumeCount > 1)
         {
             Console.WriteLine($"  Split Volumes     : {res.VolumeCount} volume(s)");
@@ -288,6 +303,9 @@ internal static class Program
         string levelStr = OptionalArg(map, "level") ?? "fastest";
         string splitSpec = OptionalArg(map, "split-size") ?? "auto";
         long maxVolumeBytes = FileSystemHelper.ParseSplitSize(splitSpec, outPack);
+        string? password = OptionalArg(map, "password");
+        string? fromPassword = OptionalArg(map, "from-password");
+        string? toPassword = OptionalArg(map, "to-password");
         bool keepDeleted = HasFlag(map, "keep-deleted");
         string? excludePattern = OptionalArg(map, "exclude-pattern");
         DiffRetentionSelection? diffSelection = (keepDeleted || !string.IsNullOrWhiteSpace(excludePattern))
@@ -321,11 +339,15 @@ internal static class Program
             includeOptionalInfantry: includeInf,
             compressionLevel: level,
             maxVolumeBytes: maxVolumeBytes,
+            password: password,
+            sourcePassword: fromPassword,
+            targetPassword: toPassword,
             diffSelection: diffSelection,
             progress: CreateConsoleProgress());
 
         Console.WriteLine("\nWOP Delta Pack Complete:");
         Console.WriteLine($"  Output Package    : {res.OutputPath}");
+        Console.WriteLine($"  Password Protected: {(res.IsEncrypted ? "Yes (AES-256)" : "No")}");
         if (res.VolumeCount > 1)
         {
             Console.WriteLine($"  Split Volumes     : {res.VolumeCount} volume(s)");
@@ -401,6 +423,7 @@ internal static class Program
         var map = ParseArgs(args);
         string currentWop = RequireArg(map, "wop");
         string patchPath = RequireArg(map, "patch");
+        string? password = OptionalArg(map, "password");
         string targetDir = OptionalArg(map, "target") ?? currentWop;
         var extraDonors = MultiArg(map, "donor");
         bool includeInf = HasFlag(map, "include-infantry");
@@ -433,7 +456,7 @@ internal static class Program
             }
             : null;
 
-        using var deltaPack = WtPackReader.Open(patchPath);
+        using var deltaPack = WtPackReader.Open(patchPath, password);
         var donorPool = new DonorPool();
         Console.WriteLine($"[apply-patch] Indexing current WOP: {currentWop}");
         await donorPool.AddDonorDirectoryAsync(currentWop, label: "current_wop", progress: CreateConsoleProgress());
@@ -474,6 +497,7 @@ internal static class Program
         var map = ParseArgs(args);
         var donors = MultiArg(map, "donor");
         string? packPath = OptionalArg(map, "pack");
+        string? password = OptionalArg(map, "password");
         string? recipePath = OptionalArg(map, "recipe");
         string targetDir = RequireArg(map, "target");
         var reuseMode = ParseReuseMode(OptionalArg(map, "reuse-mode"));
@@ -484,7 +508,7 @@ internal static class Program
         string? cachePath = OptionalArg(map, "cache");
 
         using IObjectProvider provider = !string.IsNullOrEmpty(packPath)
-            ? WtPackReader.Open(packPath)
+            ? WtPackReader.Open(packPath, password)
             : NullObjectProvider.Instance;
 
         // If user passes a WOP upgrade/downgrade delta .wtpack directly to plan/synthesize, handle seamlessly!
@@ -543,7 +567,7 @@ internal static class Program
         RecipeDocument recipe;
         if (!string.IsNullOrEmpty(recipePath))
         {
-            recipe = RecipeSerializer.LoadAny(recipePath);
+            recipe = RecipeSerializer.LoadAny(recipePath, password);
         }
         else
         {
@@ -605,6 +629,9 @@ internal static class Program
         Console.WriteLine($"  Unresolved Missing: {plan.MissingCount,6} files ({Hashing.FormatBytes(plan.MissingBytes),10})");
         Console.WriteLine($"  Extra Disk Needed : {Hashing.FormatBytes(plan.EstimatedDiskBytesNeeded)}");
 
+        var compat = CompatibilityEvaluator.EvaluateExact(donorPool, recipe, provider, reuseMode, includeInfantry);
+        Console.WriteLine($"  Compat Rating     : {compat.Grade} ({compat.Score}/100) — {compat.VerdictTitle} [{compat.VersionRelationLabel}]");
+
         if (!execute) return plan.MissingCount == 0 ? 0 : 3;
 
         Console.WriteLine("\n[synthesize] Executing plan...");
@@ -659,6 +686,7 @@ internal static class Program
     {
         var map = ParseArgs(args);
         string recipePath = RequireArg(map, "recipe");
+        string? password = OptionalArg(map, "password");
         string targetDir = RequireArg(map, "target");
         string modeStr = OptionalArg(map, "mode") ?? "quick";
         bool strictUser = HasFlag(map, "strict-user");
@@ -668,7 +696,7 @@ internal static class Program
             ? VerifyMode.FullSha256
             : VerifyMode.Quick;
 
-        var recipe = RecipeSerializer.LoadAny(recipePath);
+        var recipe = RecipeSerializer.LoadAny(recipePath, password);
         Console.WriteLine($"[verify] Target: {targetDir}");
         Console.WriteLine($"[verify] Recipe: {recipe.WopVersion} ({recipe.Files.Count} files) | Mode: {mode}");
 
@@ -706,10 +734,11 @@ internal static class Program
     {
         var map = ParseArgs(args);
         string recipePath = RequireArg(map, "recipe");
+        string? password = OptionalArg(map, "password");
         string outPath = RequireArg(map, "out");
         bool includeOpt = !HasFlag(map, "exclude-optional");
 
-        var recipe = RecipeSerializer.LoadAny(recipePath);
+        var recipe = RecipeSerializer.LoadAny(recipePath, password);
         RecipeSerializer.ExportSha256SumFile(recipe, outPath, includeOpt);
         Console.WriteLine($"[sha-export] Exported SHA-256 manifest -> {Path.GetFullPath(outPath)}");
         return 0;
@@ -719,9 +748,11 @@ internal static class Program
     {
         var map = ParseArgs(args);
         string packPath = RequireArg(map, "pack");
-        using var reader = WtPackReader.Open(packPath);
+        string? password = OptionalArg(map, "password");
+        using var reader = WtPackReader.Open(packPath, password);
 
         Console.WriteLine($"Package      : {reader.PackagePath}");
+        Console.WriteLine($"Encrypted    : {(reader.IsEncrypted ? "Yes (AES-256, Format v2)" : "No (Format v1)")}");
         Console.WriteLine($"Backing Kind : {reader.BackingKind} ({reader.VolumeCount} volume(s))");
         if (!string.IsNullOrEmpty(reader.SourceDescriptor.InnerZipEntryName))
             Console.WriteLine($"ZIP Entry    : {reader.SourceDescriptor.InnerZipEntryName}");
@@ -748,15 +779,83 @@ internal static class Program
         return 0;
     }
 
+    private static async Task<int> CmdCompatAsync(string[] args)
+    {
+        var map = ParseArgs(args);
+        var donors = MultiArg(map, "donor");
+        string? packPath = OptionalArg(map, "pack");
+        string? password = OptionalArg(map, "password");
+        string? recipePath = OptionalArg(map, "recipe");
+        var reuseMode = ParseReuseMode(OptionalArg(map, "reuse-mode"));
+        bool includeInfantry = HasFlag(map, "include-infantry");
+        bool quickOnly = HasFlag(map, "quick");
+        string? outJson = OptionalArg(map, "out-json");
+        string? cachePath = OptionalArg(map, "cache");
+
+        using IObjectProvider provider = !string.IsNullOrEmpty(packPath)
+            ? WtPackReader.Open(packPath, password)
+            : NullObjectProvider.Instance;
+
+        RecipeDocument recipe;
+        if (!string.IsNullOrEmpty(recipePath))
+        {
+            recipe = RecipeSerializer.LoadAny(recipePath, password);
+        }
+        else
+        {
+            var embedded = provider.GetEmbeddedRecipes();
+            if (embedded.Count == 0)
+                throw new ArgumentException("Provide --recipe or a --pack containing an embedded recipe.");
+            recipe = embedded[0];
+        }
+
+        if (donors.Count == 0 && !HasFlag(map, "no-discover"))
+        {
+            donors = DonorPool.AutoDiscoverWarThunderDirectories();
+            if (donors.Count > 0)
+                Console.WriteLine($"[compat] Auto-discovered {donors.Count} local client(s): {string.Join(", ", donors)}");
+        }
+
+        CompatibilityReport report;
+        if (quickOnly)
+        {
+            report = CompatibilityEvaluator.EvaluateQuick(donors, recipe, provider, reuseMode, includeInfantry);
+        }
+        else
+        {
+            var pool = new DonorPool();
+            foreach (string d in donors)
+            {
+                Console.WriteLine($"[compat] Scanning local client: {d}");
+                await pool.AddDonorDirectoryAsync(d, cacheFilePath: cachePath, progress: CreateConsoleProgress());
+            }
+            report = CompatibilityEvaluator.EvaluateExact(pool, recipe, provider, reuseMode, includeInfantry);
+        }
+
+        Console.WriteLine();
+        Console.WriteLine(report.FormatTextReport());
+
+        if (!string.IsNullOrEmpty(outJson))
+        {
+            string? dir = Path.GetDirectoryName(Path.GetFullPath(outJson));
+            if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
+            File.WriteAllText(outJson, JsonSerializer.Serialize(report, RecipeSerializer.JsonOptions), new UTF8Encoding(false));
+            Console.WriteLine($"[compat] Saved JSON report -> {Path.GetFullPath(outJson)}");
+        }
+
+        return report.CanSynthesize == false ? 3 : 0;
+    }
+
     private static async Task<int> CmdMatrixAsync(string[] args)
     {
         var map = ParseArgs(args);
         var recipePaths = MultiArg(map, "recipe");
         var donorPaths = MultiArg(map, "donor");
+        string? password = OptionalArg(map, "password");
         if (recipePaths.Count == 0 || donorPaths.Count == 0)
             throw new ArgumentException("Provide at least one --recipe and one --donor.");
 
-        var recipes = recipePaths.Select(RecipeSerializer.LoadAny).ToList();
+        var recipes = recipePaths.Select(p => RecipeSerializer.LoadAny(p, password)).ToList();
         var pools = new List<DonorPool>();
         foreach (string d in donorPaths)
         {

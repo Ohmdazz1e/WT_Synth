@@ -334,13 +334,16 @@ public static class DiffFileManager
         }
 
         var onlinePools = new List<DonorPool>();
-        string cacheDir = Path.Combine(Path.GetTempPath(), "wtsynth_pack_cache");
-        for (int i = 0; i < onlineDirs.Count; i++)
+        if (reuseMode != ReuseMode.AbsoluteCompatibilityStandalone)
         {
-            var pool = new DonorPool();
-            string? cachePath = ignoreOnlineCache ? null : Path.Combine(cacheDir, $"online_{i}.json");
-            await pool.AddDonorDirectoryAsync(onlineDirs[i], cacheFilePath: cachePath, maxParallelism: maxParallelism, progress: progress, ct: ct);
-            onlinePools.Add(pool);
+            string cacheDir = Path.Combine(Path.GetTempPath(), "wtsynth_pack_cache");
+            for (int i = 0; i < onlineDirs.Count; i++)
+            {
+                var pool = new DonorPool();
+                string? cachePath = ignoreOnlineCache ? null : Path.Combine(cacheDir, $"online_{i}.json");
+                await pool.AddDonorDirectoryAsync(onlineDirs[i], cacheFilePath: cachePath, maxParallelism: maxParallelism, progress: progress, ct: ct);
+                onlinePools.Add(pool);
+            }
         }
 
         var patterns = ParsePatterns(excludePatternText);
@@ -373,8 +376,7 @@ public static class DiffFileManager
                     }
                 }
 
-                bool eligibleForOnlineReuse = entry.Role is FileRole.ClientAsset or FileRole.OptionalDlc
-                    && (reuseMode == ReuseMode.SmallerSizeAllMatching || Classification.IsModelOrTextureAsset(entry.RelPath));
+                bool eligibleForOnlineReuse = Classification.IsEligibleForOnlineReuse(entry, reuseMode);
 
                 if (!isInfantry && eligibleForOnlineReuse && allPoolsHaveExact)
                 {
@@ -400,7 +402,9 @@ public static class DiffFileManager
                 {
                     cat = DiffFileCategory.CompatForced;
                     defaultKeep = true;
-                    notes = "与联机版一致，兼容模式独立打入";
+                    notes = reuseMode == ReuseMode.AbsoluteCompatibilityStandalone
+                        ? "绝对兼容模式：独立全量打入（跨大版本零依赖）"
+                        : "与联机版一致，兼容模式独立打入";
                 }
                 else if (anyPoolHasPath)
                 {
@@ -410,9 +414,11 @@ public static class DiffFileManager
                 }
                 else
                 {
-                    cat = DiffFileCategory.WopOnly;
+                    cat = reuseMode == ReuseMode.AbsoluteCompatibilityStandalone ? DiffFileCategory.CompatForced : DiffFileCategory.WopOnly;
                     defaultKeep = true;
-                    notes = onlinePools.Count == 0 ? "未指定联机版（全量打入）" : "WOP 独有文件";
+                    notes = reuseMode == ReuseMode.AbsoluteCompatibilityStandalone
+                        ? "绝对兼容模式：全量独立打入（不依赖联机版）"
+                        : (onlinePools.Count == 0 ? "未指定联机版（全量打入）" : "WOP 独有文件");
                 }
 
                 bool keep = defaultKeep;
@@ -468,6 +474,8 @@ public static class DiffFileManager
         bool includePersonalSaves = false,
         string? sourceRecipeOverridePath = null,
         string? targetRecipeOverridePath = null,
+        string? sourcePassword = null,
+        string? targetPassword = null,
         DiffRetentionSelection? previousSelection = null,
         string? excludePatternText = null,
         bool keepAllDeleted = false,
@@ -475,8 +483,8 @@ public static class DiffFileManager
         IProgress<ProgressUpdate>? progress = null,
         CancellationToken ct = default)
     {
-        RecipeDocument srcRecipe = await LoadWopSourceRecipeAsync(sourceInputPath, sourceRecipeOverridePath, includePersonalSaves, maxParallelism, progress, ct);
-        RecipeDocument dstRecipe = await LoadWopSourceRecipeAsync(targetInputPath, targetRecipeOverridePath, includePersonalSaves, maxParallelism, progress, ct);
+        RecipeDocument srcRecipe = await LoadWopSourceRecipeAsync(sourceInputPath, sourceRecipeOverridePath, sourcePassword, includePersonalSaves, maxParallelism, progress, ct);
+        RecipeDocument dstRecipe = await LoadWopSourceRecipeAsync(targetInputPath, targetRecipeOverridePath, targetPassword, includePersonalSaves, maxParallelism, progress, ct);
 
         var srcByPath = srcRecipe.Files.ToDictionary(f => f.RelPath, StringComparer.OrdinalIgnoreCase);
         var dstPathSet = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
@@ -590,6 +598,7 @@ public static class DiffFileManager
         string currentWopDir,
         string patchOrPackPath,
         bool includeOptionalInfantry,
+        string? packPassword = null,
         DiffRetentionSelection? previousSelection = null,
         string? keepPatternText = null,
         bool keepAllDeleted = false,
@@ -602,7 +611,7 @@ public static class DiffFileManager
         if (!Directory.Exists(wopRoot))
             throw new DirectoryNotFoundException($"当前 WOP 目录不存在: {wopRoot}");
 
-        using var reader = WtPackReader.Open(patchOrPackPath);
+        using var reader = WtPackReader.Open(patchOrPackPath, packPassword);
         var targetRecipe = reader.GetEmbeddedRecipes().FirstOrDefault()
             ?? throw new InvalidDataException($"补丁包中未包含目标版本配方: {patchOrPackPath}");
 
@@ -838,6 +847,7 @@ public static class DiffFileManager
     private static async Task<RecipeDocument> LoadWopSourceRecipeAsync(
         string inputPath,
         string? recipeOverridePath,
+        string? packPassword,
         bool includePersonalSaves,
         int maxParallelism,
         IProgress<ProgressUpdate>? progress,
@@ -845,14 +855,14 @@ public static class DiffFileManager
     {
         if (!Directory.Exists(inputPath) && WtPackVolumeResolver.IsWtPackOrVolumePath(inputPath) && WtPackVolumeResolver.Exists(inputPath))
         {
-            using var reader = WtPackReader.Open(inputPath);
+            using var reader = WtPackReader.Open(inputPath, packPassword);
             return reader.GetEmbeddedRecipes().FirstOrDefault()
                 ?? throw new InvalidDataException($"Source .wtpack contains no embedded recipe: {inputPath}");
         }
         if (Directory.Exists(inputPath))
         {
             return !string.IsNullOrEmpty(recipeOverridePath) && File.Exists(recipeOverridePath)
-                ? await Task.Run(() => RecipeSerializer.LoadAny(recipeOverridePath), ct)
+                ? await Task.Run(() => RecipeSerializer.LoadAny(recipeOverridePath, packPassword), ct)
                 : await RecipeSerializer.IngestOfflineDirectoryAsync(
                     inputPath,
                     includePersonalSaves: includePersonalSaves,

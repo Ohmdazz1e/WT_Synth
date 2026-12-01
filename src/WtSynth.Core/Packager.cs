@@ -19,14 +19,16 @@ public sealed class PackBuildResult
     public int ExcludedByUserCount { get; set; }
     public long ExcludedByUserBytes { get; set; }
     public List<RecipeDocument> BuiltRecipes { get; set; } = new();
+    public bool IsEncrypted { get; set; }
     public double ElapsedSeconds { get; set; }
 }
 
 /// <summary>
 /// Builds a deduplicated .wtpack archive (single-file or multi-volume split) covering 1+ WOP recipes
-/// against 1+ reference online War Thunder directories.
-/// Supports ReuseMode.SmallerSizeAllMatching (skip any exact-matching online asset)
-/// and ReuseMode.BetterCompatibilityModelsOnly (only skip exact-matching 3D model/texture .grp/.dxp.bin assets).
+/// against 0+ reference online War Thunder directories.
+/// Supports ReuseMode.SmallerSizeAllMatching (skip any exact-matching online asset),
+/// ReuseMode.BetterCompatibilityModelsOnly (only skip exact-matching 3D model/texture .grp/.dxp.bin assets),
+/// and ReuseMode.AbsoluteCompatibilityStandalone (pack 100% of required files with zero online dependency).
 /// </summary>
 public static class Packager
 {
@@ -39,6 +41,7 @@ public static class Packager
         CompressionLevel compressionLevel = CompressionLevel.Fastest,
         string? description = null,
         long maxVolumeBytes = 0,
+        string? password = null,
         DiffRetentionSelection? diffSelection = null,
         IProgress<ProgressUpdate>? progress = null,
         CancellationToken ct = default)
@@ -91,9 +94,9 @@ public static class Packager
                 keptRecipeFiles.Add(entry);
 
                 // Core / Shell / UserInit are ALWAYS bundled.
-                // In BetterCompatibilityModelsOnly mode, non-model files (win64, sound, levels, ui, video, locales, patch) are ALSO always bundled!
-                bool eligibleForOnlineReuse = entry.Role is FileRole.ClientAsset or FileRole.OptionalDlc
-                    && (reuseMode == ReuseMode.SmallerSizeAllMatching || Classification.IsModelOrTextureAsset(entry.RelPath));
+                // In BetterCompatibilityModelsOnly mode, non-model files (win64, sound, levels, ui, video, locales, patch) are ALSO always bundled.
+                // In AbsoluteCompatibilityStandalone mode, ALL files are bundled independently for 100% cross-major-version compatibility!
+                bool eligibleForOnlineReuse = Classification.IsEligibleForOnlineReuse(entry, reuseMode);
 
                 if (eligibleForOnlineReuse && referenceOnlinePools.Count > 0)
                 {
@@ -145,32 +148,28 @@ public static class Packager
             .ToList();
 
         long totalRaw = ordered.Sum(x => x.Value.Size);
-        long rawDone = 0;
-        int countDone = 0;
+        long estimatedMinOutBytes = compressionLevel == CompressionLevel.NoCompression
+            ? totalRaw
+            : (long)(totalRaw * 0.45);
+        FileSystemHelper.EnsureSufficientDiskSpace(outputPackPath, estimatedMinOutBytes, "打包补丁包");
 
         string primaryOutput = Path.GetFullPath(outputPackPath);
         List<string> outputVolumes = new();
         long finalBytes = 0;
 
-        await Task.Run(() =>
+        var packInputs = ordered
+            .Select(kv => (kv.Key, kv.Value.SourceFilePath, kv.Value.Size, kv.Value.SampleRelPath))
+            .ToList();
+
+        await Task.Run(async () =>
         {
-            using var writer = new WtPackWriter(outputPackPath, maxVolumeBytes: maxVolumeBytes);
+            using var writer = new WtPackWriter(outputPackPath, maxVolumeBytes: maxVolumeBytes, password: password);
             foreach (var recipe in effectiveRecipes)
             {
                 writer.AddRecipe(recipe);
             }
 
-            foreach (var kv in ordered)
-            {
-                ct.ThrowIfCancellationRequested();
-                writer.AddFile(kv.Key, kv.Value.SourceFilePath, compressionLevel);
-                countDone++;
-                rawDone += kv.Value.Size;
-                if (countDone % 25 == 0 || countDone == ordered.Count || kv.Value.Size >= 10 * 1024 * 1024)
-                {
-                    progress?.Report(new ProgressUpdate("pack", countDone, ordered.Count, rawDone, totalRaw, kv.Value.SampleRelPath));
-                }
-            }
+            await writer.AddFilesParallelAsync(packInputs, compressionLevel, "pack", progress, maxParallelism: 0, ct: ct);
 
             string desc = description ?? $"WOP Pack ({string.Join(", ", effectiveRecipes.Select(r => r.WopVersion))}); reuseMode={reuseMode}; optionalInfantry={includeOptionalInfantry}";
             writer.FinalizePackage(desc, reuseMode);
@@ -196,6 +195,7 @@ public static class Packager
             ExcludedByUserCount = excludedUserCount,
             ExcludedByUserBytes = excludedUserBytes,
             BuiltRecipes = effectiveRecipes,
+            IsEncrypted = !string.IsNullOrEmpty(password),
             ElapsedSeconds = Math.Round(sw.Elapsed.TotalSeconds, 2)
         };
     }

@@ -19,7 +19,10 @@ public enum ReuseMode
     SmallerSizeAllMatching,
 
     /// <summary>Better compatibility: only reuse exact-matching 3D model/texture packages (.grp/.dxp.bin under content/ &amp; content.hq/).</summary>
-    BetterCompatibilityModelsOnly
+    BetterCompatibilityModelsOnly,
+
+    /// <summary>Absolute compatibility: bundle/extract all required files independently with zero mandatory online-client dependency (100% cross-major-version compatible).</summary>
+    AbsoluteCompatibilityStandalone
 }
 
 [JsonConverter(typeof(JsonStringEnumConverter))]

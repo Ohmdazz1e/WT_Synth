@@ -35,7 +35,7 @@ public static class RecipeSerializer
         br.Write(raw, 0, raw.Length);
     }
 
-    public static RecipeDocument LoadAny(string path)
+    public static RecipeDocument LoadAny(string path, string? password = null)
     {
         string ext = Path.GetExtension(path).ToLowerInvariant();
         if (ext == ".br")
@@ -49,7 +49,7 @@ public static class RecipeSerializer
         }
         if (WtPackVolumeResolver.IsWtPackOrVolumePath(path))
         {
-            using var reader = WtPackReader.Open(path);
+            using var reader = WtPackReader.Open(path, password);
             var list = reader.GetEmbeddedRecipes();
             if (list.Count == 0)
                 throw new InvalidDataException($"Package contains no embedded recipe: {path}");
