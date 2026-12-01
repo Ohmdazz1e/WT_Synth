@@ -8,16 +8,20 @@ public partial class CompatibilityReportWindow : Window
 {
     private CompatibilityReport _report;
     private readonly Func<Task<CompatibilityReport?>>? _exactEvaluator;
+    private readonly Action? _cancelExactEvaluation;
+    private bool _isRunningExact;
 
     public CompatibilityReport CurrentReport => _report;
 
     public CompatibilityReportWindow(
         CompatibilityReport initialReport,
-        Func<Task<CompatibilityReport?>>? exactEvaluator = null)
+        Func<Task<CompatibilityReport?>>? exactEvaluator = null,
+        Action? cancelExactEvaluation = null)
     {
         InitializeComponent();
         _report = initialReport;
         _exactEvaluator = exactEvaluator;
+        _cancelExactEvaluation = cancelExactEvaluation;
         RenderReport(_report);
     }
 
@@ -188,8 +192,17 @@ public partial class CompatibilityReportWindow : Window
     private async void OnRunExactClick(object sender, RoutedEventArgs e)
     {
         if (_exactEvaluator == null) return;
-        RunExactBtn.IsEnabled = false;
-        RunExactBtn.Content = "正在扫描本地客户端并逐文件实测...";
+        if (_isRunningExact)
+        {
+            _cancelExactEvaluation?.Invoke();
+            RunExactBtn.IsEnabled = false;
+            RunExactBtn.Content = "正在取消…";
+            return;
+        }
+
+        _isRunningExact = true;
+        RunExactBtn.IsEnabled = _cancelExactEvaluation != null;
+        RunExactBtn.Content = _cancelExactEvaluation == null ? "正在实测…" : "取消实测";
         try
         {
             var exactReport = await _exactEvaluator();
@@ -205,6 +218,7 @@ public partial class CompatibilityReportWindow : Window
         }
         finally
         {
+            _isRunningExact = false;
             RunExactBtn.IsEnabled = _exactEvaluator != null;
             RunExactBtn.Content = _report.EvaluationMode == CompatibilityEvaluationMode.ExactFileScan
                 ? "重新执行精准实测扫描"
