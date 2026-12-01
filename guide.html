@@ -1,0 +1,159 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="WtSynth 详细使用指南，涵盖 WOP 合成、校验修复、版本升降级、存档管理和 PowerShell 命令。">
+  <meta name="theme-color" content="#0d1413">
+  <title>使用指南 · WtSynth</title>
+  <link rel="icon" href="./icon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="./styles.css">
+  <script src="./site.js" defer></script>
+</head>
+<body>
+  <a class="skip-link" href="#main">跳到正文</a>
+  <header class="site-header">
+    <div class="wrap header-inner">
+      <a class="brand" href="./" aria-label="WtSynth 首页"><span class="mark" aria-hidden="true"></span>WtSynth</a>
+      <nav aria-label="网站导航">
+        <a href="./#features">功能</a>
+        <a href="./guide.html" aria-current="page">使用指南</a>
+        <a href="./#faq">常见问题</a>
+      </nav>
+      <a class="repo-link" href="https://github.com/Ohmdazz1e/WT_Synth">GitHub 源码</a>
+    </div>
+  </header>
+
+  <main id="main">
+    <div class="guide-header">
+      <div class="wrap guide-heading">
+        <div>
+          <h1>WtSynth 使用指南</h1>
+          <p>在 Windows 上从头合成 WOP，或维护已经安装的离线版本。</p>
+        </div>
+        <a class="button primary" href="https://github.com/Ohmdazz1e/WT_Synth/releases/latest">下载 WtSynth</a>
+      </div>
+    </div>
+
+    <div class="wrap guide-layout">
+      <nav class="guide-nav" aria-label="本页目录">
+        <p>本页目录</p>
+        <ul>
+          <li><a href="#prepare">安装前准备</a></li>
+          <li><a href="#synthesize">全新合成</a></li>
+          <li><a href="#strategies">复用策略与磁盘空间</a></li>
+          <li><a href="#verify">校验与精准修复</a></li>
+          <li><a href="#migrate">升级、降级与存档</a></li>
+          <li><a href="#troubleshoot">常见问题排查</a></li>
+          <li><a href="#cli">PowerShell 示例</a></li>
+        </ul>
+      </nav>
+
+      <div class="guide-body">
+        <section id="prepare" aria-labelledby="prepare-title">
+          <h2 id="prepare-title">安装前准备</h2>
+          <ul class="guide-list">
+            <li><strong>工具与运行时。</strong> 从 GitHub Releases 下载 <code>WtSynth.exe</code>。如果 Windows 提示缺少运行时，安装微软的 <a href="https://dotnet.microsoft.com/zh-cn/download/dotnet/8.0">.NET 8 桌面运行时（x64）</a>。</li>
+            <li><strong>目标版本的补丁包。</strong> GitHub Releases 提供工具。另行准备对应的 <code>.wtpack</code>，例如 WOP 0.9.5 合成包。分卷包的 <code>.001</code>、<code>.002</code> 等文件应保留原名、全部放在同一目录。</li>
+            <li><strong>素材目录和输出位置。</strong> 普通合成包通常需要当前电脑上的 Steam 或 Gaijin 版战雷安装。准备一个独立空目录作为输出，例如 <code>D:\Games\WOP_0.9.5</code>。使用包含全部必需文件的独立包时，可以省略本地素材。</li>
+          </ul>
+        </section>
+
+        <section id="synthesize" aria-labelledby="synthesize-title">
+          <h2 id="synthesize-title">全新合成</h2>
+          <ol class="steps">
+            <li><h3>选取本地素材</h3><p>打开 <code>WtSynth.exe</code> 的「一键合成 / 复写 / 升降级」页。先用「自动探测」，如果没找到安装，用「添加目录…」选联机版的游戏根目录。手头有多个可用安装时可以一起添加。</p></li>
+            <li><h3>载入包并确认目标版本</h3><p>点击「浏览包/分卷…」，选单个 <code>.wtpack</code> 或分卷的首卷 <code>.wtpack.001</code>。如有包密码，输入发布者提供的密码并点「验证 / 载入」。核对「目标 WOP 版本」和「目标/当前 WOP」中的版本、输出路径。</p></li>
+            <li><h3>选择存档与可选内容</h3><p>首次安装可以留空存档或选择初始、全解锁模板。有旧版存档时，选择继承，再指定旧版 WOP 根目录或 <code>Save</code> 文件夹。需要步兵内容时勾选「包含步兵可选包」，并确认素材或补丁包包含它。</p></li>
+            <li><h3>先预演，再写入</h3><p>点击「预演方案」，检查缺失的必需文件、硬链接和复制数量、预计额外空间。确认必需文件齐全且磁盘空间够用，再点「开始合成/升级」。完成后，从输出目录打开 <code>WarThunderOffline.exe</code>。</p></li>
+          </ol>
+        </section>
+
+        <section id="strategies" aria-labelledby="strategies-title">
+          <h2 id="strategies-title">复用策略与磁盘空间</h2>
+          <dl class="guide-options">
+            <div><dt>更小的体积</dt><dd>优先使用匹配的本地文件。已有和补丁包匹配的联机版时，可以先用这个选项预演。</dd></div>
+            <div><dt>更好的兼容性</dt><dd>优先复用匹配的模型和贴图，其余文件优先从包内提取。效果取决于补丁包收录的内容。</dd></div>
+            <div><dt>全量独立</dt><dd>图形界面中称为「绝对兼容性」。配合全量独立包使用，必需文件可全部从包内提取。</dd></div>
+          </dl>
+          <p class="guide-note">素材和输出在同一 NTFS 卷时，符合条件的文件可用硬链接复用。跨卷时需要复制。若希望文件各自独立，在预演前勾选「强制复制」并重新核对预计空间。</p>
+        </section>
+
+        <section id="verify" aria-labelledby="verify-title">
+          <h2 id="verify-title">校验与精准修复</h2>
+          <ol class="steps">
+            <li><h3>选对校验基准</h3><p>进入「完整性校验 &amp; 精准修复」，选择当前安装对应的配方。WOP 0.9.5 可以用内置配方，其他版本可用「外部导入 SHA/配方…」加载对应配方、含配方的补丁包或 <code>.sha256</code> 清单。把「待校验游戏目录」设为 WOP 根目录。</p></li>
+            <li><h3>选择校验深度</h3><p>日常检查可用「快速验真」，它检查文件存在性、大小和配方提供的抽样哈希。遇到崩溃、怀疑损坏或需要核实文件内容时，使用「完整 SHA-256 逐字节校验」。平时保留存档与配置的默认放行设置。</p></li>
+            <li><h3>修复异常项并复查</h3><p>在合成页选好能提供缺失文件的素材和补丁包，再回校验页点击「精准修复异常文件」。工具使用合成页当前的来源和策略处理报告中的异常项。完成后用同一配方再校验一次。</p></li>
+          </ol>
+        </section>
+
+        <section id="migrate" aria-labelledby="migrate-title">
+          <h2 id="migrate-title">升级、降级与存档</h2>
+          <ol class="steps">
+            <li><h3>指定旧版安装和补丁方向</h3><p>退出游戏和离线启动器。在「制作补丁包」下打开「WOP 版本更迭」，选择当前 WOP 根目录和升级或降级包，核对包显示的源版本和目标版本。</p></li>
+            <li><h3>决定输出位置和继承内容</h3><p>想让两个版本并存，选「输出到新目录」并指定新目录。想直接更新现有安装，选「原地直接更迭」，并启用升级前备份原 <code>Save</code> 的选项。按需核对账号选择、<code>Mod/</code>、<code>client/config.blk</code> 和离线原生存档的继承设置。</p></li>
+            <li><h3>检查更迭计划后执行</h3><p>点击「预演更迭」，核对要保留、写入与清理的文件，以及缺失项。确认后点「执行版本更迭」。完成后选择目标版本的配方校验，再启动目标目录中的游戏。</p></li>
+          </ol>
+        </section>
+
+        <section id="troubleshoot" aria-labelledby="troubleshoot-title">
+          <h2 id="troubleshoot-title">常见问题排查</h2>
+          <div class="questions guide-questions">
+            <details><summary>预演提示缺少必需文件</summary><p>先核对目标配方、补丁包版本和已选素材版本。添加可用的联机版或兼容素材目录后重新预演。仍缺文件时，把预演中的缺失路径和版本报给补丁包发布者。</p></details>
+            <details><summary>分卷打不开或提示包损坏</summary><p>确认选中首卷，同一套分卷编号连续且文件名相符。若发布者提供 SHA-256 清单，逐卷核对后重新下载缺失或不匹配的分卷。加密包还需要核对输入的密码。</p></details>
+            <details><summary>提示空间不足或无法创建硬链接</summary><p>检查输出卷的剩余空间。要复用硬链接，输出和素材应位于同一 NTFS 卷，且「强制复制」未勾选。若选择其他卷，按预演的复制与提取体积准备空间。</p></details>
+            <details><summary>修复或更迭时提示文件被占用</summary><p>完全关闭游戏、WOP 启动器和相关后台进程，再重新预演。若仍出现错误，记录提示中的文件路径和进程名，方便排查占用来源。</p></details>
+          </div>
+        </section>
+
+        <section id="cli" aria-labelledby="cli-title">
+          <h2 id="cli-title">PowerShell 示例</h2>
+          <p>从 Releases 下载 <code>wt-synth.exe</code>，在其所在目录打开 PowerShell。运行前，把示例里的素材、补丁与输出路径换成你的路径。若使用分卷，把包路径填成首卷。</p>
+          <div class="code-card">
+            <div class="code-heading">
+              <h3>合成预演</h3>
+              <button type="button" class="copy-button" data-copy-command="plan-command" hidden>复制命令</button>
+            </div>
+            <pre><code id="plan-command">.\wt-synth.exe plan `
+  --donor "D:\Games\War Thunder" `
+  --pack ".\WOP_0.9.5_OfflinePatch.wtpack" `
+  --target "D:\Games\WOP_0.9.5"</code></pre>
+            <div class="code-notes">
+              <p>确认预演结果后，将命令中的 <code>plan</code> 换成 <code>synthesize</code> 即可执行。</p>
+              <p class="copy-status" role="status"></p>
+            </div>
+          </div>
+          <div class="code-card">
+            <div class="code-heading">
+              <h3>完整校验</h3>
+              <button type="button" class="copy-button" data-copy-command="verify-command" hidden>复制命令</button>
+            </div>
+            <pre><code id="verify-command">.\wt-synth.exe verify `
+  --recipe ".\WOP_0.9.5_OfflinePatch.wtpack" `
+  --target "D:\Games\WOP_0.9.5" `
+  --mode full</code></pre>
+            <div class="code-notes">
+              <p>这里使用包内配方。也可将 <code>--recipe</code> 改为同版本的配方或 SHA-256 清单路径。</p>
+              <p class="copy-status" role="status"></p>
+            </div>
+          </div>
+          <p><a href="https://github.com/Ohmdazz1e/WT_Synth#常用开发端命令wt-synthexe">查看制包、分卷和其他 CLI 命令</a></p>
+        </section>
+      </div>
+    </div>
+  </main>
+
+  <footer class="site-footer">
+    <div class="wrap footer-inner">
+      <a class="brand" href="./" aria-label="WtSynth 首页"><span class="mark" aria-hidden="true"></span>WtSynth</a>
+      <p>面向 WOP 的开源工具</p>
+      <div class="footer-links">
+        <a href="./">返回首页</a>
+        <a href="https://github.com/Ohmdazz1e/WT_Synth/releases">发行版本</a>
+        <a href="https://github.com/Ohmdazz1e/WT_Synth/issues">问题反馈</a>
+      </div>
+    </div>
+  </footer>
+</body>
+</html>

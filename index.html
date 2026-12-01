@@ -17,7 +17,7 @@
       <a class="brand" href="./" aria-label="WtSynth 首页"><span class="mark" aria-hidden="true"></span>WtSynth</a>
       <nav aria-label="网站导航">
         <a href="#features">功能</a>
-        <a href="#start">使用指南</a>
+        <a href="./guide.html">使用指南</a>
         <a href="#faq">常见问题</a>
       </nav>
       <a class="repo-link" href="https://github.com/Ohmdazz1e/WT_Synth">GitHub 源码</a>
@@ -33,7 +33,7 @@
           <p class="hero-description">WtSynth 是一个 Windows 工具。它结合本地战雷安装与 <code>.wtpack</code> 补丁包，合成、校验和修复战争雷霆离线版。</p>
           <div class="hero-actions">
             <a class="button primary" href="https://github.com/Ohmdazz1e/WT_Synth/releases/latest">下载 WtSynth</a>
-            <a class="button secondary" href="#start">查看合成步骤</a>
+            <a class="button secondary" href="./guide.html">查看使用指南</a>
           </div>
           <ul class="hero-meta" aria-label="系统和内置配方">
             <li>Windows x64</li><li>.NET 8</li><li>内置 WOP 0.9.5 配方</li>
@@ -95,35 +95,6 @@
       </div>
     </section>
 
-    <section class="section start" id="start" aria-labelledby="start-title">
-      <div class="wrap start-grid">
-        <div>
-          <p class="eyebrow">使用指南</p>
-          <h2 id="start-title">三步合成 WOP</h2>
-          <ol class="steps">
-            <li><h3>准备工具和补丁</h3><p>从 GitHub Releases 下载图形界面 <code>WtSynth.exe</code>，并准备目标版本对应的 <code>.wtpack</code> 补丁包。</p></li>
-            <li><h3>选择素材和目标目录</h3><p>打开 WtSynth，选择补丁包及本地战雷安装目录。使用分卷时，保持各卷在同一文件夹并选择首卷。</p></li>
-            <li><h3>预演，然后合成</h3><p>点击「预演方案」，核对输出位置和缺失文件。确认方案后开始合成。</p></li>
-          </ol>
-        </div>
-        <aside class="code-card" aria-labelledby="cli-title">
-          <div class="code-heading">
-            <h3 id="cli-title">命令行预演</h3>
-            <button class="copy-button" type="button" id="copy-command" hidden>复制命令</button>
-          </div>
-          <pre><code id="command">.\wt-synth.exe plan `
-  --donor "D:\Games\War Thunder" `
-  --pack ".\WOP_0.9.5_OfflinePatch.wtpack" `
-  --target "D:\Games\WOP_0.9.5"</code></pre>
-          <div class="code-notes">
-            <p>替换示例中的路径后，在 PowerShell 运行。</p>
-            <p id="copy-status" class="copy-status" role="status"></p>
-            <a href="https://github.com/Ohmdazz1e/WT_Synth#常用开发端命令wt-synthexe">查看 CLI 文档</a>
-          </div>
-        </aside>
-      </div>
-    </section>
-
     <section class="section faq" id="faq" aria-labelledby="faq-title">
       <div class="wrap faq-grid">
         <div><p class="eyebrow">使用前</p><h2 id="faq-title">常见问题</h2></div>
@@ -142,6 +113,7 @@
       <a class="brand" href="./" aria-label="WtSynth 首页"><span class="mark" aria-hidden="true"></span>WtSynth</a>
       <p>面向 WOP 的开源工具</p>
       <div class="footer-links">
+        <a href="./guide.html">使用指南</a>
         <a href="https://github.com/Ohmdazz1e/WT_Synth/releases">发行版本</a>
         <a href="https://github.com/Ohmdazz1e/WT_Synth/issues">问题反馈</a>
         <a href="https://github.com/Ohmdazz1e/WT_Synth/blob/main/LICENSE">MIT 许可</a>
