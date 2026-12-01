@@ -765,6 +765,11 @@
                             </Border>
                             <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" KeyboardNavigation.TabNavigation="Local" KeyboardNavigation.TabIndex="0">
                                 <StackPanel Margin="0,0,6,0">
+                                    <DockPanel Margin="0,0,0,6" LastChildFill="True">
+                                        <Button DockPanel.Dock="Right" Content="导出源版本清单…" Click="OnDeltaExportManifestClick" Margin="8,0,0,0"/>
+                                        <TextBlock Text="跨电脑制作升级包时，先导出旧版清单，再在新版所在电脑将清单选为源 WOP。"
+                                                   VerticalAlignment="Center" Foreground="#475569" TextWrapping="Wrap"/>
+                                    </DockPanel>
                                     <GroupBox Header="源版本、目标版本与输出" Margin="0,0,0,6">
                                         <Grid>
                                             <Grid.RowDefinitions>
@@ -783,10 +788,11 @@
                                             </Grid.ColumnDefinitions>
 
                                             <TextBlock Grid.Row="0" Grid.Column="0" Text="源 WOP（旧版/起点）：" VerticalAlignment="Center"/>
-                                            <TextBox Grid.Row="0" Grid.Column="1" x:Name="DeltaFromBox" Margin="0,0,6,5" TextChanged="OnDeltaSourceOrTargetChanged"/>
+                                            <TextBox Grid.Row="0" Grid.Column="1" x:Name="DeltaFromBox" Margin="0,0,6,5" TextChanged="OnDeltaSourceOrTargetChanged"
+                                                     ToolTip="选择旧版 WOP 目录、补丁包、分卷或 .wtrecipe.br 版本清单"/>
                                             <StackPanel Grid.Row="0" Grid.Column="2" Orientation="Horizontal" Margin="0,0,0,5">
                                                 <Button Content="选目录..." Click="OnDeltaBrowseFromDir" Width="76"/>
-                                                <Button Content="选包/分卷..." Click="OnDeltaBrowseFromPack" Width="92"/>
+                                                <Button Content="选包/清单…" Click="OnDeltaBrowseFromPack" Width="92"/>
                                             </StackPanel>
 
                                             <TextBlock Grid.Row="1" Grid.Column="0" Text="目标 WOP（新版/终点）：" VerticalAlignment="Center"/>
@@ -966,7 +972,7 @@
                     <ListBox x:Name="LoadedRecipesListBox" FontSize="13" ScrollViewer.HorizontalScrollBarVisibility="Auto"/>
                 </GroupBox>
             </TabItem>
-            <TabItem Style="{StaticResource WorkspaceNavItem}" Header="关于" Tag="&#xE946;" ToolTip="查看版本、开发者和项目仓库。">
+            <TabItem Style="{StaticResource WorkspaceNavItem}" Header="关于" Tag="&#xE946;" ToolTip="查看版本、开发者和项目链接。">
                 <ScrollViewer VerticalScrollBarVisibility="Auto">
                     <StackPanel Margin="0,0,6,0">
                         <Border Background="White" BorderBrush="#CBD5E1" BorderThickness="1" CornerRadius="8" Padding="20,16" Margin="0,0,0,14">
@@ -974,6 +980,7 @@
                                 <TextBlock Text="软件与项目信息" FontSize="15" FontWeight="SemiBold" Foreground="#0F172A" Margin="0,0,0,12"/>
                                 <Grid>
                                     <Grid.RowDefinitions>
+                                        <RowDefinition Height="Auto"/>
                                         <RowDefinition Height="Auto"/>
                                         <RowDefinition Height="Auto"/>
                                         <RowDefinition Height="Auto"/>
@@ -997,7 +1004,7 @@
                                     <TextBlock Grid.Row="3" Grid.Column="0" Text="GitHub 仓库：" Foreground="#64748B" Margin="0,0,0,10" VerticalAlignment="Center"/>
                                     <StackPanel Grid.Row="3" Grid.Column="1" Orientation="Horizontal" Margin="0,0,0,10" VerticalAlignment="Center">
                                         <TextBlock VerticalAlignment="Center" FontSize="13">
-                                            <Hyperlink NavigateUri="https://github.com/Ohmdazz1e/WT_Synth" RequestNavigate="OnOpenGitHubLink" Foreground="#2563EB">
+                                            <Hyperlink NavigateUri="https://github.com/Ohmdazz1e/WT_Synth" RequestNavigate="OnOpenExternalLink" Foreground="#2563EB">
                                                 https://github.com/Ohmdazz1e/WT_Synth
                                             </Hyperlink>
                                         </TextBlock>
@@ -1005,8 +1012,15 @@
                                         <Button x:Name="CopyGitHubBtn" Content="复制链接" Click="OnCopyGitHubUrlClick" Padding="10,4" Margin="6,0,0,0" FontSize="12"/>
                                     </StackPanel>
 
-                                    <TextBlock Grid.Row="4" Grid.Column="0" Text="运行环境：" Foreground="#64748B" VerticalAlignment="Center"/>
-                                    <TextBlock Grid.Row="4" Grid.Column="1" x:Name="AboutRuntimeText" Text=".NET 8 (WPF) · 纯 C# 零第三方依赖" Foreground="#334155" VerticalAlignment="Center"/>
+                                    <TextBlock Grid.Row="4" Grid.Column="0" Text="项目主页：" Foreground="#64748B" Margin="0,0,0,10" VerticalAlignment="Center"/>
+                                    <TextBlock Grid.Row="4" Grid.Column="1" FontSize="13" Margin="0,0,0,10" VerticalAlignment="Center" TextWrapping="Wrap">
+                                        <Hyperlink NavigateUri="https://ohmdazz1e.github.io/WT_Synth/" RequestNavigate="OnOpenExternalLink" Foreground="#2563EB">
+                                            GitHub Pages · 项目介绍与使用指南
+                                        </Hyperlink>
+                                    </TextBlock>
+
+                                    <TextBlock Grid.Row="5" Grid.Column="0" Text="运行环境：" Foreground="#64748B" VerticalAlignment="Center"/>
+                                    <TextBlock Grid.Row="5" Grid.Column="1" x:Name="AboutRuntimeText" Text=".NET 8 (WPF) · 纯 C# 零第三方依赖" Foreground="#334155" VerticalAlignment="Center"/>
                                 </Grid>
                             </StackPanel>
                         </Border>

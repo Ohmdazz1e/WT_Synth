@@ -74,6 +74,7 @@ public partial class MainWindow : Window
         InitializeComponent();
         MainTabs.Tag = _recipes;
         AboutVersionText.Text = $"V{typeof(MainWindow).Assembly.GetName().Version?.ToString(3)}";
+        Title = $"{Title} · {AboutVersionText.Text}";
         AboutRuntimeText.Text = $"{RuntimeInformation.FrameworkDescription} (WPF · {RuntimeInformation.ProcessArchitecture}) · 纯 C# 零第三方依赖";
         DonorListBox.ItemsSource = _donors;
         PackWopListBox.ItemsSource = _packWops;
@@ -1916,6 +1917,55 @@ public partial class MainWindow : Window
 
     // ==================== SUB-TAB 2.2: CREATE WOP UPGRADE / DOWNGRADE DELTA PACK ====================
 
+    private async void OnDeltaExportManifestClick(object sender, RoutedEventArgs e)
+    {
+        string sourceDirectory = DeltaFromBox.Text.Trim();
+        if (!Directory.Exists(sourceDirectory))
+        {
+            var folderDialog = new OpenFolderDialog { Title = "选择要扫描的标准版 WOP 目录" };
+            if (folderDialog.ShowDialog(this) != true) return;
+            sourceDirectory = folderDialog.FolderName;
+        }
+
+        var saveDialog = new SaveFileDialog
+        {
+            Title = "保存源版本对比清单",
+            FileName = "wop_baseline.wtrecipe.br",
+            DefaultExt = ".wtrecipe.br",
+            Filter = "WtSynth 版本清单 (*.wtrecipe.br)|*.wtrecipe.br"
+        };
+        if (saveDialog.ShowDialog(this) != true) return;
+
+        string outputPath = saveDialog.FileName;
+        int maxParallelism = ReadParallelism(DeltaParallelCombo);
+        var sw = Stopwatch.StartNew();
+        var (ct, progress) = BeginOperation("导出源版本清单", sw);
+        try
+        {
+            var recipe = await Task.Run(() => RecipeSerializer.ExportComparisonManifestAsync(
+                sourceDirectory, outputPath, maxParallelism: maxParallelism, progress: progress, ct: ct), ct);
+            Log($"已导出 WOP {recipe.WopVersion} 的对比清单（{recipe.Files.Count:N0} 个文件）：{outputPath}");
+            EndOperation(sw);
+            MessageBox.Show(this, $"已导出 WOP {recipe.WopVersion} 的清单（{recipe.Files.Count:N0} 个文件）。\n\n" +
+                $"将此文件发给新版所在电脑，在“升级 / 降级包”中将它选为源 WOP。\n{outputPath}",
+                "源版本清单已导出", MessageBoxButton.OK, MessageBoxImage.Information);
+        }
+        catch (OperationCanceledException)
+        {
+            _operationResult = "已取消";
+        }
+        catch (Exception ex)
+        {
+            _operationResult = "失败";
+            Log($"导出源版本清单失败：{ex.Message}");
+            MessageBox.Show(this, $"导出源版本清单失败：{ex.Message}", "错误", MessageBoxButton.OK, MessageBoxImage.Error);
+        }
+        finally
+        {
+            EndOperation(sw);
+        }
+    }
+
     private void OnDeltaBrowseFromDir(object sender, RoutedEventArgs e)
     {
         var dlg = new OpenFolderDialog { Title = "选择源 WOP 目录（旧版/起点）" };
@@ -1924,7 +1974,11 @@ public partial class MainWindow : Window
 
     private void OnDeltaBrowseFromPack(object sender, RoutedEventArgs e)
     {
-        var dlg = new OpenFileDialog { Title = "选择源 WOP .wtpack 或分卷 (.wtpack.001)", Filter = WtPackOpenFilter };
+        var dlg = new OpenFileDialog
+        {
+            Title = "选择源 WOP 版本清单、补丁包或分卷",
+            Filter = "版本清单与包 (*.wtrecipe.br;*.wtrecipe.json;*.wtpack;*.wtpack.*;*.zip;*.zip.*)|*.wtrecipe.br;*.wtrecipe.json;*.wtpack;*.wtpack.*;*.zip;*.zip.*|" + WtPackOpenFilter
+        };
         if (dlg.ShowDialog() == true) DeltaFromBox.Text = dlg.FileName;
     }
 
@@ -1963,6 +2017,11 @@ public partial class MainWindow : Window
         _deltaCachedDstRecipe = null;
         _deltaCachedSrcKey = null;
         _deltaCachedDstKey = null;
+        if (_deltaDiffSelection != null)
+        {
+            _deltaDiffSelection = null;
+            DeltaDiffSummaryText.Text = "源或目标已更改，需重新扫描差异。";
+        }
     }
 
     private void OnDeltaBrowseFromRecipe(object sender, RoutedEventArgs e)
@@ -1993,7 +2052,7 @@ public partial class MainWindow : Window
         string toPath = DeltaToBox.Text.Trim();
         if (string.IsNullOrWhiteSpace(fromPath) || string.IsNullOrWhiteSpace(toPath))
         {
-            MessageBox.Show("请先指定源 WOP 与目标 WOP（目录或 .wtpack 文件均可）。", "提示", MessageBoxButton.OK, MessageBoxImage.Warning);
+            MessageBox.Show("请选择源版本清单、目录或包，并指定目标 WOP 目录或包。", "提示", MessageBoxButton.OK, MessageBoxImage.Warning);
             return false;
         }
 
@@ -2095,7 +2154,7 @@ public partial class MainWindow : Window
         string outPath = DeltaOutBox.Text.Trim();
         if (string.IsNullOrWhiteSpace(fromPath) || string.IsNullOrWhiteSpace(toPath))
         {
-            MessageBox.Show("请先指定源 WOP 与目标 WOP（目录或 .wtpack 文件均可）。", "提示", MessageBoxButton.OK, MessageBoxImage.Warning);
+            MessageBox.Show("请选择源版本清单、目录或包，并指定目标 WOP 目录或包。", "提示", MessageBoxButton.OK, MessageBoxImage.Warning);
             return;
         }
         if (string.IsNullOrWhiteSpace(outPath))
@@ -3070,7 +3129,7 @@ public partial class MainWindow : Window
         if (expand) ActivityLogBox.ScrollToEnd();
     }
 
-    private void OnOpenGitHubLink(object sender, RequestNavigateEventArgs e)
+    private void OnOpenExternalLink(object sender, RequestNavigateEventArgs e)
     {
         OpenExternalUrl(e.Uri.AbsoluteUri);
         e.Handled = true;

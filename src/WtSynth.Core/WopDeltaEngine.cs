@@ -138,6 +138,7 @@ public static class WopDeltaEngine
         CancellationToken ct = default)
     {
         var sw = System.Diagnostics.Stopwatch.StartNew();
+        EnsureDeltaTargetHasPayload(targetInputPath);
 
         WtPackReader? srcPackReader = null;
         WtPackReader? dstPackReader = null;
@@ -145,11 +146,15 @@ public static class WopDeltaEngine
 
         try
         {
-            // 1. Load source WOP recipe (supports directory, single .wtpack, split .wtpack.001, or Store .zip/.zip.001)
+            // 1. Load the source version from a directory, a package or a standalone recipe.
             RecipeDocument srcRecipe;
             if (preloadedSourceRecipe != null)
             {
                 srcRecipe = preloadedSourceRecipe;
+            }
+            else if (RecipeSerializer.IsStandaloneRecipePath(sourceInputPath) && !Directory.Exists(sourceInputPath))
+            {
+                srcRecipe = await Task.Run(() => RecipeSerializer.LoadComparisonManifest(sourceInputPath), ct);
             }
             else if (!Directory.Exists(sourceInputPath) && WtPackVolumeResolver.IsWtPackOrVolumePath(sourceInputPath) && WtPackVolumeResolver.Exists(sourceInputPath))
             {
@@ -963,6 +968,12 @@ public static class WopDeltaEngine
                 stack.Push(sub);
             }
         }
+    }
+
+    internal static void EnsureDeltaTargetHasPayload(string targetInputPath)
+    {
+        if (RecipeSerializer.IsStandaloneRecipePath(targetInputPath) && !Directory.Exists(targetInputPath))
+            throw new ArgumentException("目标版本需要实际文件。请选择目标 WOP 目录或 .wtpack 包，版本清单可作为源版本。", nameof(targetInputPath));
     }
 
     public static bool IsSafeToDeleteOnMigration(string relPosix)

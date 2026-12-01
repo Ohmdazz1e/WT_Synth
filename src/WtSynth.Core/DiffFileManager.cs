@@ -465,7 +465,7 @@ public static class DiffFileManager
     }
 
     /// <summary>
-    /// Scans diff files for WOP Delta Pack Creation (Source WOP vs Target WOP — directories or .wtpack).
+    /// Scans source and target WOP differences, including a source comparison manifest.
     /// </summary>
     public static async Task<DiffScanResult> ScanDeltaPackDiffsAsync(
         string sourceInputPath,
@@ -483,7 +483,10 @@ public static class DiffFileManager
         IProgress<ProgressUpdate>? progress = null,
         CancellationToken ct = default)
     {
-        RecipeDocument srcRecipe = await LoadWopSourceRecipeAsync(sourceInputPath, sourceRecipeOverridePath, sourcePassword, includePersonalSaves, maxParallelism, progress, ct);
+        WopDeltaEngine.EnsureDeltaTargetHasPayload(targetInputPath);
+        RecipeDocument srcRecipe = RecipeSerializer.IsStandaloneRecipePath(sourceInputPath) && !Directory.Exists(sourceInputPath)
+            ? await Task.Run(() => RecipeSerializer.LoadComparisonManifest(sourceInputPath), ct)
+            : await LoadWopSourceRecipeAsync(sourceInputPath, sourceRecipeOverridePath, sourcePassword, includePersonalSaves, maxParallelism, progress, ct);
         RecipeDocument dstRecipe = await LoadWopSourceRecipeAsync(targetInputPath, targetRecipeOverridePath, targetPassword, includePersonalSaves, maxParallelism, progress, ct);
 
         var srcByPath = srcRecipe.Files.ToDictionary(f => f.RelPath, StringComparer.OrdinalIgnoreCase);

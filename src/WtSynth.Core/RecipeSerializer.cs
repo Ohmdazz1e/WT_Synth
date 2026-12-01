@@ -35,6 +35,76 @@ public static class RecipeSerializer
         br.Write(raw, 0, raw.Length);
     }
 
+    internal static bool IsStandaloneRecipePath(string path) =>
+        path.EndsWith(".wtrecipe.br", StringComparison.OrdinalIgnoreCase)
+        || path.EndsWith(".wtrecipe.json", StringComparison.OrdinalIgnoreCase);
+
+    public static async Task<RecipeDocument> ExportComparisonManifestAsync(
+        string wopRootDir,
+        string outputPath,
+        string? wopVersionOverride = null,
+        int maxParallelism = 0,
+        IProgress<ProgressUpdate>? progress = null,
+        CancellationToken ct = default)
+    {
+        if (!outputPath.EndsWith(".wtrecipe.br", StringComparison.OrdinalIgnoreCase))
+            throw new ArgumentException("请将对比清单保存为 .wtrecipe.br 文件。", nameof(outputPath));
+
+        string fullPath = Path.GetFullPath(outputPath);
+        var recipe = await IngestOfflineDirectoryAsync(
+            wopRootDir, wopVersionOverride, includePersonalSaves: false,
+            maxParallelism: maxParallelism, progress: progress, ct: ct).ConfigureAwait(false);
+        recipe.SourceDescription = null;
+        recipe.Metadata.Clear();
+        ValidateComparisonManifest(recipe);
+
+        string tempPath = Path.Combine(Path.GetDirectoryName(fullPath)!, $".{Guid.NewGuid():N}.wtrecipe.br");
+        try
+        {
+            ct.ThrowIfCancellationRequested();
+            SaveCompressed(recipe, tempPath);
+            ct.ThrowIfCancellationRequested();
+            File.Move(tempPath, fullPath, overwrite: true);
+        }
+        finally
+        {
+            if (File.Exists(tempPath)) File.Delete(tempPath);
+        }
+
+        return recipe;
+    }
+
+    internal static RecipeDocument LoadComparisonManifest(string path)
+    {
+        var recipe = LoadAny(path);
+        ValidateComparisonManifest(recipe);
+        return recipe;
+    }
+
+    private static void ValidateComparisonManifest(RecipeDocument recipe)
+    {
+        if (recipe.SchemaVersion != 1 || recipe.Files is not { Count: > 0 }
+            || string.IsNullOrWhiteSpace(recipe.RecipeId) || string.IsNullOrWhiteSpace(recipe.WopVersion))
+            throw new InvalidDataException("源版本清单必须包含版本信息和完整的文件记录。");
+
+        var paths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var invalidFileNameChars = Path.GetInvalidFileNameChars();
+        foreach (var file in recipe.Files)
+        {
+            if (file == null || string.IsNullOrWhiteSpace(file.RelPath) || file.Size < 0
+                || file.Sha256 is not { Length: 64 } || !file.Sha256.All(char.IsAsciiHexDigit))
+                throw new InvalidDataException("源版本清单包含无效的路径、文件大小或 SHA-256。");
+
+            if (file.RelPath.Contains('\\') || file.RelPath.Contains(':')
+                || file.RelPath.Split('/').Any(part => part.Length == 0 || part.EndsWith('.') || part.EndsWith(' ')
+                    || part.IndexOfAny(invalidFileNameChars) >= 0))
+                throw new InvalidDataException($"源版本清单包含无效的相对路径：{file.RelPath}");
+
+            if (!paths.Add(file.RelPath))
+                throw new InvalidDataException($"源版本清单包含重复路径：{file.RelPath}");
+        }
+    }
+
     public static RecipeDocument LoadAny(string path, string? password = null)
     {
         string ext = Path.GetExtension(path).ToLowerInvariant();
@@ -233,6 +303,7 @@ public static class RecipeSerializer
         foreach (string file in Directory.EnumerateFiles(currentDir))
         {
             string rel = Path.GetRelativePath(root, file).Replace('\\', '/');
+            if (IsStandaloneRecipePath(rel)) continue;
             if (Classification.ShouldExcludeDuringIngest(rel, includePersonalSaves)) continue;
             var fi = new FileInfo(file);
             output.Add((rel, file, fi.Length));

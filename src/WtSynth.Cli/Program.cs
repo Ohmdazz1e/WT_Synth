@@ -24,6 +24,7 @@ internal static class Program
             return cmd switch
             {
                 "ingest" => await CmdIngestAsync(rest),
+                "export-manifest" => await CmdExportManifestAsync(rest),
                 "pack" => await CmdPackAsync(rest),
                 "diff-pack" => await CmdDiffPackAsync(rest),
                 "split-pack" => await CmdSplitPackAsync(rest),
@@ -62,8 +63,9 @@ internal static class Program
 
             Commands:
               ingest       --wop <dir> --out <recipe.wtrecipe.json> [--out-br <file.wtrecipe.br>] [--out-sha <file.sha256>] [--version <ver>]
+              export-manifest --wop <dir> --out <baseline.wtrecipe.br> [--version <ver>]
               pack         --wop <dir> [--recipe <file>] [--online <dir> ...] --out <file.wtpack> [--password <pwd>] [--reuse-mode smaller|compat|absolute] [--split-size auto|0|fat32|1900M|3800M] [--custom-version <text>] [--pack-desc <text>] [--include-infantry] [--exclude-pattern <pat>] [--level fastest|optimal|none]
-              diff-pack    --from <wop-dir|.wtpack|.wtpack.001> --to <wop-dir|.wtpack|.wtpack.001> --out <delta.wtpack> [--password <pwd>] [--from-password <pwd>] [--to-password <pwd>] [--split-size auto|0|fat32|1900M|3800M] [--custom-version <text>] [--pack-desc <text>] [--include-infantry] [--keep-deleted] [--exclude-pattern <pat>] [--level fastest|optimal|none]
+              diff-pack    --from <wop-dir|.wtpack|.wtpack.001|.wtrecipe.br|.wtrecipe.json> --to <wop-dir|.wtpack|.wtpack.001> --out <delta.wtpack> [--password <pwd>] [--from-password <pwd>] [--to-password <pwd>] [--split-size auto|0|fat32|1900M|3800M] [--custom-version <text>] [--pack-desc <text>] [--include-infantry] [--keep-deleted] [--exclude-pattern <pat>] [--level fastest|optimal|none]
               split-pack   --in <file.wtpack|.wtpack.001|.zip|.zip.001> --out <out.wtpack> [--split-size 3800M|fat32|1900M|1G]
               merge-pack   --in <file.wtpack.001|.zip|.zip.001> --out <single.wtpack>
               apply-patch  --wop <current-wop-dir> --patch <delta.wtpack|.wtpack.001> [--password <pwd>] [--target <out-dir>] [--donor <online-dir> ...] [--include-infantry] [--copy] [--inherit-save] [--save-source <dir>] [--backup-save] [--keep-deleted] [--clean-extra] [--keep-pattern <pat>] [--dry-run]
@@ -175,6 +177,17 @@ internal static class Program
         {
             Console.WriteLine($"    {g.Key,-14}: {g.Count(),6} files  {Hashing.FormatBytes(g.Sum(x => x.Size)),12}");
         }
+        return 0;
+    }
+
+    private static async Task<int> CmdExportManifestAsync(string[] args)
+    {
+        var map = ParseArgs(args);
+        string wopDir = RequireArg(map, "wop");
+        string outputPath = RequireArg(map, "out");
+        var recipe = await RecipeSerializer.ExportComparisonManifestAsync(
+            wopDir, outputPath, OptionalArg(map, "version"), progress: CreateConsoleProgress());
+        Console.WriteLine($"[export-manifest] WOP {recipe.WopVersion}, {recipe.Files.Count} files -> {Path.GetFullPath(outputPath)}");
         return 0;
     }
 

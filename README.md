@@ -21,6 +21,24 @@ WtSynth is an open-source, zero-dependency .NET 8 (WPF GUI + CLI) utility for ma
   - `recipes/wop_0.9.5.sha256`（标准 `sha256sum` 兼容文本表）
 - **离线单包示例**：`dist/wop_0.9.5_no_infantry.wtpack`（5.08 GB，排除可选步兵缺失项，支持 O(1) 随机流式解压）
 
+## 跨电脑用旧版清单制作升级包
+
+使用 WtSynth V1.0.5 或更新版本，主窗口标题可查看版本号。
+
+1. 在标准版所在电脑上，打开 **制作补丁包 → 升级 / 降级包**，点击 **导出源版本清单**。选择标准版 WOP 目录并保存 `.wtrecipe.br`，把清单文件发给新版持有者。
+2. 在新版所在电脑上，进入同一页，在「源 WOP」点击 **选包/清单** 并打开收到的清单。在「目标 WOP」选本机新版目录，再指定 `.wtpack` 输出路径。可先在高级选项打开 **差异复选窗口**，确认新增、修改和移除的文件。
+3. 点击 **生成升级 / 降级包**，把生成的 `.wtpack` 发回标准版所在电脑，在 **版本迁移** 中载入并应用。
+
+清单只记录版本、文件相对路径、大小及 SHA-256 等校验信息。扫描会跳过个人账号存档目录。制作完成后，升级包沿用现有 `.wtpack` 格式。
+
+```powershell
+# 标准版电脑
+wt-synth export-manifest --wop "D:\WOP-old" --out "D:\baseline.wtrecipe.br"
+
+# 新版电脑
+wt-synth diff-pack --from "D:\baseline.wtrecipe.br" --to "D:\WOP-new" --out "D:\upgrade.wtpack"
+```
+
 ## 常用开发端命令（`wt-synth.exe`）
 
 ### 1. 录入新版本 WOP（生成配方与 SHA-256 表）
@@ -99,7 +117,7 @@ dotnet publish src\WtSynth.Gui\WtSynth.Gui.csproj -c Release -r win-x64 --self-c
 
 ### Privacy Policy
 - WtSynth is an offline local file utility. It does **not** collect, store, or transmit any personal data, telemetry, analytics, or user files to any remote server.
-- No network connections are made during normal operation unless the user explicitly clicks the GitHub repository link in the About tab.
+- Project links in the About tab open in the default browser when selected.
 
 ## License
 
