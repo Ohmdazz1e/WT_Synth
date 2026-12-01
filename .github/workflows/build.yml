@@ -1,0 +1,83 @@
+name: Build & Publish WtSynth
+
+on:
+  push:
+    branches: [ main ]
+    tags:
+      - 'WT_Synth_V*'
+      - 'v*'
+  pull_request:
+    branches: [ main ]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Build Windows x64 (GUI + CLI)
+    runs-on: windows-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup .NET 8 SDK
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '8.0.x'
+
+      - name: Build solution (Release)
+        run: dotnet build WtSynth.sln -c Release -p:ContinuousIntegrationBuild=true -p:Deterministic=true
+
+      - name: Publish single-file GUI (WtSynth.exe)
+        run: >
+          dotnet publish src/WtSynth.Gui/WtSynth.Gui.csproj
+          -c Release -r win-x64 --self-contained false
+          -p:PublishSingleFile=true
+          -p:_RequiresILLinkPack=false
+          -p:DebugType=none
+          -p:DebugSymbols=false
+          -p:ContinuousIntegrationBuild=true
+          -p:Deterministic=true
+          -o artifacts/gui
+
+      - name: Publish single-file CLI (wt-synth.exe)
+        run: >
+          dotnet publish src/WtSynth.Cli/WtSynth.Cli.csproj
+          -c Release -r win-x64 --self-contained false
+          -p:PublishSingleFile=true
+          -p:_RequiresILLinkPack=false
+          -p:DebugType=none
+          -p:DebugSymbols=false
+          -p:ContinuousIntegrationBuild=true
+          -p:Deterministic=true
+          -o artifacts/cli
+
+      - name: Smoke-test CLI binary & generate SHA256SUMS.txt
+        shell: pwsh
+        run: |
+          & artifacts/cli/wt-synth.exe --help | Out-Null
+          New-Item -ItemType Directory -Path artifacts/release -Force | Out-Null
+          Copy-Item artifacts/gui/WtSynth.exe artifacts/release/WtSynth.exe -Force
+          Copy-Item artifacts/cli/wt-synth.exe artifacts/release/wt-synth.exe -Force
+          $lines = @(
+            "# WtSynth Release SHA-256 Checksums"
+            foreach ($name in @("WtSynth.exe", "wt-synth.exe")) {
+              $p = Join-Path "artifacts/release" $name
+              $h = (Get-FileHash $p -Algorithm SHA256).Hash.ToLowerInvariant()
+              "$h  $name"
+            }
+          )
+          [System.IO.File]::WriteAllLines("artifacts/release/SHA256SUMS.txt", $lines, [System.Text.UTF8Encoding]::new($false))
+          Get-Content artifacts/release/SHA256SUMS.txt
+
+      - name: Upload build artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: WtSynth-win-x64
+          path: |
+            artifacts/release/WtSynth.exe
+            artifacts/release/wt-synth.exe
+            artifacts/release/SHA256SUMS.txt
+          if-no-files-found: error
