@@ -1,0 +1,187 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="Подробное руководство по WtSynth: сборка WOP, проверка и восстановление, обновление и откат версий, сохранения и примеры PowerShell.">
+  <meta name="theme-color" content="#0d1413">
+  <title>Руководство · WtSynth</title>
+  <link rel="canonical" href="https://ohmdazz1e.github.io/WT_Synth/ru/guide.html">
+  <link rel="alternate" hreflang="zh-CN" href="https://ohmdazz1e.github.io/WT_Synth/guide.html">
+  <link rel="alternate" hreflang="en" href="https://ohmdazz1e.github.io/WT_Synth/en/guide.html">
+  <link rel="alternate" hreflang="ru" href="https://ohmdazz1e.github.io/WT_Synth/ru/guide.html">
+  <link rel="alternate" hreflang="zh-TW" href="https://ohmdazz1e.github.io/WT_Synth/zh-TW/guide.html">
+  <link rel="alternate" hreflang="ja" href="https://ohmdazz1e.github.io/WT_Synth/ja/guide.html">
+  <link rel="alternate" hreflang="x-default" href="https://ohmdazz1e.github.io/WT_Synth/guide.html">
+  <link rel="icon" href="../icon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="../styles.css?v=3">
+  <script src="../site.js?v=3" defer></script>
+</head>
+<body>
+  <a class="skip-link" href="#main">Перейти к содержимому</a>
+  <header class="site-header">
+    <div class="wrap header-inner">
+      <a class="brand" href="./" aria-label="Главная страница WtSynth"><span class="mark" aria-hidden="true"></span>WtSynth</a>
+      <nav aria-label="Навигация по сайту">
+        <a href="./#features">Функции</a>
+        <a href="./guide.html" aria-current="page">Руководство</a>
+        <a href="./#faq">Вопросы</a>
+      </nav>
+      <div class="header-actions">
+        <details class="lang-switcher">
+          <summary aria-label="Сменить язык">
+            <svg class="lang-icon" viewBox="0 0 16 16" width="15" height="15" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.35">
+              <circle cx="8" cy="8" r="6.25"></circle>
+              <path d="M1.9 8h12.2M8 1.75c1.75 1.85 2.65 4 2.65 6.25S9.75 12.4 8 14.25M8 1.75C6.25 3.6 5.35 5.75 5.35 8s.9 4.4 2.65 6.25"></path>
+            </svg>
+            <span class="lang-label-full">Русский</span>
+            <span class="lang-label-short" aria-hidden="true">RU</span>
+            <span class="lang-caret" aria-hidden="true"></span>
+          </summary>
+          <ul class="lang-menu" aria-label="Выбор языка">
+            <li><a href="../guide.html" lang="zh-CN" hreflang="zh-CN" data-lang="zh-CN">简体中文</a></li>
+            <li><a href="../en/guide.html" lang="en" hreflang="en" data-lang="en">English</a></li>
+            <li><a href="./guide.html" lang="ru" hreflang="ru" data-lang="ru" aria-current="true">Русский</a></li>
+            <li><a href="../zh-TW/guide.html" lang="zh-TW" hreflang="zh-TW" data-lang="zh-TW">繁體中文</a></li>
+            <li><a href="../ja/guide.html" lang="ja" hreflang="ja" data-lang="ja">日本語</a></li>
+          </ul>
+        </details>
+        <a class="repo-link" href="https://github.com/Ohmdazz1e/WT_Synth" aria-label="Репозиторий на GitHub">GitHub</a>
+      </div>
+    </div>
+  </header>
+
+  <main id="main">
+    <div class="guide-header">
+      <div class="wrap guide-heading">
+        <div>
+          <h1>Руководство WtSynth</h1>
+          <p>Сборка WOP с нуля на Windows и обслуживание уже установленной офлайн-версии.</p>
+        </div>
+        <a class="button primary" href="https://github.com/Ohmdazz1e/WT_Synth/releases/latest">Скачать WtSynth</a>
+      </div>
+    </div>
+
+    <div class="wrap guide-layout">
+      <nav class="guide-nav" aria-label="Содержание страницы">
+        <p>Содержание</p>
+        <ul>
+          <li><a href="#prepare">Подготовка</a></li>
+          <li><a href="#synthesize">Чистая сборка</a></li>
+          <li><a href="#strategies">Стратегии и место на диске</a></li>
+          <li><a href="#verify">Проверка и точечная починка</a></li>
+          <li><a href="#migrate">Обновление, откат и сохранения</a></li>
+          <li><a href="#troubleshoot">Устранение неполадок</a></li>
+          <li><a href="#cli">Примеры PowerShell</a></li>
+        </ul>
+      </nav>
+
+      <div class="guide-body">
+        <p class="guide-note gui-notice"><strong>Язык интерфейса:</strong> в текущей версии настольный интерфейс <code>WtSynth.exe</code> доступен только на упрощённом китайском языке. Ниже рядом с переводом указаны оригинальные названия вкладок и кнопок в скобках.</p>
+        <section id="prepare" aria-labelledby="prepare-title">
+          <h2 id="prepare-title">Подготовка</h2>
+          <ul class="guide-list">
+            <li><strong>Инструмент и среда выполнения.</strong> Скачайте <code>WtSynth.exe</code> из GitHub Releases. Если Windows запросит среду выполнения, установите <a href="https://dotnet.microsoft.com/ru-ru/download/dotnet/8.0">.NET 8 Desktop Runtime (x64)</a>.</li>
+            <li><strong>Патч-пакет нужной версии.</strong> В GitHub Releases находится только сама программа. Отдельно подготовьте файл <code>.wtpack</code> (например, для WOP 0.9.5). У многотомных пакетов сохраните исходные имена файлов (<code>.001</code>, <code>.002</code> и т.д.) и поместите их в одну папку.</li>
+            <li><strong>Папка-донор и каталог назначения.</strong> Обычному пакету обычно требуется установленный клиент War Thunder (Steam или Gaijin). Создайте отдельную пустую папку, например <code>D:\Games\WOP_0.9.5</code>. Для полного автономного пакета локальный клиент не требуется.</li>
+          </ul>
+        </section>
+
+        <section id="synthesize" aria-labelledby="synthesize-title">
+          <h2 id="synthesize-title">Чистая сборка</h2>
+          <ol class="steps">
+            <li><h3>Укажите локальные исходники</h3><p>Откройте вкладку «Сборка» (<code>合成安装</code>) в <code>WtSynth.exe</code>. В блоке «Локальные файлы» (<code>本地素材</code>) нажмите «Автопоиск» (<code>自动探测</code>) или выберите корневую папку онлайн-клиента через «Добавить папку...» (<code>添加目录...</code>). Можно добавить несколько клиентов сразу.</p></li>
+            <li><h3>Загрузите пакет и проверьте целевую версию</h3><p>Нажмите «Обзор пакета/томов...» (<code>浏览包/分卷...</code>) и выберите <code>.wtpack</code> или первый том <code>.wtpack.001</code>. Если пакет защищён паролем, введите его и нажмите «Проверить / загрузить» (<code>验证 / 载入</code>). Проверьте поля «Целевая версия» (<code>目标版本</code>) и «Целевая папка» (<code>目标目录</code>).</p></li>
+            <li><h3>Настройте сохранения и доп. контент</h3><p>При первой установке оставьте значение поля «Сохранения» (<code>存档</code>) по умолчанию либо выберите стартовый или полностью открытый шаблон. Для переноса прогресса выберите наследование сохранений WOP и при необходимости укажите старую папку WOP или <code>Save</code>. Если нужен пехотный пакет и он есть в источниках, отметьте «Включить опциональный пакет пехоты» (<code>包含可选步兵包</code>).</p></li>
+            <li><h3>Сначала расчёт, затем запись</h3><p>Нажмите «Пробный расчёт» (<code>预演方案</code>), чтобы проверить отсутствующие обязательные файлы, количество жёстких ссылок и копий, а также нужный объём диска. Убедившись, что всё на месте, нажмите «Начать сборку» (<code>开始合成</code>). После завершения запускайте <code>WarThunderOffline.exe</code> из целевой папки.</p></li>
+          </ol>
+        </section>
+
+        <section id="strategies" aria-labelledby="strategies-title">
+          <h2 id="strategies-title">Стратегии и место на диске</h2>
+          <dl class="guide-options">
+            <div><dt>Меньше объём</dt><dd>В интерфейсе: <code>最小体积 · 复用所有相同文件</code>. Сначала использует все совпадающие локальные файлы — оптимальный вариант, если у вас есть подходящий онлайн-клиент.</dd></div>
+            <div><dt>Совместимость</dt><dd>В интерфейсе: <code>兼容优先 · 仅复用 3D 模型与贴图</code>. Повторно использует совпадающие 3D-модели и текстуры, а остальные файлы берёт из пакета (зависит от его состава).</dd></div>
+            <div><dt>Полная автономность</dt><dd>В интерфейсе: <code>独立释放 · 仅使用补丁包</code>. Для автономных пакетов: все обязательные файлы извлекаются прямо из пакета без участия локального клиента.</dd></div>
+          </dl>
+          <p class="guide-note">Если донор и целевая папка находятся на одном томе NTFS, подходящие файлы подключаются через жёсткие ссылки без лишнего расхода места. Между разными томами выполняется копирование. Чтобы получить независимые копии, откройте «Доп. настройки» (<code>高级选项</code>), отметьте «Принудительное копирование» (<code>强制复制</code>) и повторите пробный расчёт.</p>
+        </section>
+
+        <section id="verify" aria-labelledby="verify-title">
+          <h2 id="verify-title">Проверка и точечная починка</h2>
+          <ol class="steps">
+            <li><h3>Выберите эталон проверки</h3><p>Перейдите на вкладку «Проверка целостности» (<code>完整性校验</code>) и выберите нужную версию в списке «Эталон SHA-256» (<code>SHA-256 基准表</code>). Рецепт WOP 0.9.5 встроен; для других версий нажмите «Импорт SHA/рецепта...» (<code>外部导入 SHA/配方...</code>), чтобы загрузить рецепт, пакет с рецептом или файл <code>.sha256</code>. Укажите корень WOP в поле «Проверяемая папка» (<code>待校验游戏目录</code>).</p></li>
+            <li><h3>Выберите глубину проверки</h3><p>Для обычной проверки подойдёт «Быстрая выборка» (<code>快速抽样</code>) — проверяются наличие, размер и выборочные хеши. При вылетах или подозрении на повреждение выберите «Полный SHA-256» (<code>完整 SHA-256</code>) и нажмите «Начать проверку» (<code>开始校验</code>). Обычно флажок «Строгая проверка сохранений и конфигов» (<code>严格校验存档与配置</code>) лучше оставить снятым.</p></li>
+            <li><h3>Восстановите файлы и перепроверьте</h3><p>На вкладке «Сборка» (<code>合成安装</code>) выберите источники и пакет с недостающими файлами, затем вернитесь сюда и нажмите «Исправить проблемные файлы» (<code>修复异常文件</code>). Инструмент восстановит отмеченные файлы, используя настройки вкладки сборки. По окончании повторите проверку.</p></li>
+          </ol>
+        </section>
+
+        <section id="migrate" aria-labelledby="migrate-title">
+          <h2 id="migrate-title">Обновление, откат и сохранения</h2>
+          <ol class="steps">
+            <li><h3>Укажите текущую установку и пакет</h3><p>Закройте игру и офлайн-лаунчер. Откройте вкладку «Миграция версий» (<code>版本迁移</code>), выберите текущую папку WOP и пакет обновления или отката (при наличии пароля нажмите «Проверить / загрузить» <code>验证 / 载入</code>) и сверьте исходную и целевую версии.</p></li>
+            <li><h3>Выберите режим вывода и перенос данных</h3><p>Чтобы сохранить обе версии рядом, выберите «Вывод в новую папку» (<code>输出到新目录</code>). Для обновления на месте выберите «Миграция на месте» (<code>原地迁移（保留 Save / Mod）</code>) и включите автоматическое резервное копирование <code>Save</code> в параметрах наследования. В «Доп. настройках» (<code>高级选项</code>) проверьте точки восстановления, выбор аккаунтов, <code>Mod/</code> и <code>client/config.blk</code>.</p></li>
+            <li><h3>Проверьте план и выполните миграцию</h3><p>Нажмите «Предпросмотр миграции» (<code>预演更迭</code>), чтобы увидеть сохраняемые, записываемые, удаляемые и отсутствующие файлы. После проверки нажмите «Начать миграцию» (<code>开始迁移</code>), затем проверьте целевую папку по рецепту новой версии и запустите игру.</p></li>
+          </ol>
+        </section>
+
+        <section id="troubleshoot" aria-labelledby="troubleshoot-title">
+          <h2 id="troubleshoot-title">Устранение неполадок</h2>
+          <div class="questions guide-questions">
+            <details><summary>Пробный расчёт сообщает о нехватке обязательных файлов</summary><p>Сверьте целевой рецепт, версию патч-пакета и версию локального клиента. Добавьте подходящий клиент или папку-донор и повторите расчёт. Если файлы всё равно отсутствуют, передайте список путей и версии автору пакета.</p></details>
+            <details><summary>Многотомный пакет не открывается или повреждён</summary><p>Убедитесь, что выбран первый том (<code>.001</code>), а все части лежат в одной папке с непрерывной нумерацией и совпадающими именами. Сверьте каждый том по списку SHA-256 от автора и перекачайте повреждённые части. Для зашифрованных пакетов перепроверьте пароль.</p></details>
+            <details><summary>Нехватка места или ошибка создания жёстких ссылок</summary><p>Проверьте свободное место на целевом диске. Для жёстких ссылок донор и целевая папка должны находиться на одном томе NTFS, а флажок «Принудительное копирование» (<code>强制复制</code>) в «Доп. настройках» (<code>高级选项</code>) должен быть снят. На другом томе освободите объём, указанный в пробном расчёте.</p></details>
+            <details><summary>Ошибка занятого файла при починке или миграции</summary><p>Полностью закройте игру, лаунчер WOP и связанные фоновые процессы, затем повторите расчёт. Если ошибка повторяется, запишите путь к файлу и имя процесса из сообщения.</p></details>
+          </div>
+        </section>
+
+        <section id="cli" aria-labelledby="cli-title">
+          <h2 id="cli-title">Примеры PowerShell</h2>
+          <p>Скачайте <code>wt-synth.exe</code> из Releases и откройте PowerShell в его папке. Перед запуском замените пути к донору, пакету и целевой папке на свои. Для многотомного пакета укажите путь к первому тому.</p>
+          <div class="code-card">
+            <div class="code-heading">
+              <h3>Пробный расчёт сборки</h3>
+              <button type="button" class="copy-button" data-copy-command="plan-command" data-copied-text="Скопировано." data-copy-error-text="Нет доступа к буферу обмена — выделите и скопируйте текст вручную." hidden>Копировать</button>
+            </div>
+            <pre><code id="plan-command">.\wt-synth.exe plan `
+  --donor "D:\Games\War Thunder" `
+  --pack ".\WOP_0.9.5_OfflinePatch.wtpack" `
+  --target "D:\Games\WOP_0.9.5"</code></pre>
+            <div class="code-notes">
+              <p>После проверки результата замените <code>plan</code> на <code>synthesize</code>, чтобы запустить сборку.</p>
+              <p class="copy-status" role="status"></p>
+            </div>
+          </div>
+          <div class="code-card">
+            <div class="code-heading">
+              <h3>Полная проверка</h3>
+              <button type="button" class="copy-button" data-copy-command="verify-command" data-copied-text="Скопировано." data-copy-error-text="Нет доступа к буферу обмена — выделите и скопируйте текст вручную." hidden>Копировать</button>
+            </div>
+            <pre><code id="verify-command">.\wt-synth.exe verify `
+  --recipe ".\WOP_0.9.5_OfflinePatch.wtpack" `
+  --target "D:\Games\WOP_0.9.5" `
+  --mode full</code></pre>
+            <div class="code-notes">
+              <p>Здесь используется рецепт внутри пакета. Параметру <code>--recipe</code> также можно передать отдельный файл рецепта или <code>.sha256</code>.</p>
+              <p class="copy-status" role="status"></p>
+            </div>
+          </div>
+          <p><a href="https://github.com/Ohmdazz1e/WT_Synth#readme">Смотреть команды сборки пакетов, разбивки на тома и другие CLI-команды на GitHub</a></p>
+        </section>
+      </div>
+    </div>
+  </main>
+
+  <footer class="site-footer">
+    <div class="wrap footer-inner">
+      <a class="brand" href="./" aria-label="Главная страница WtSynth"><span class="mark" aria-hidden="true"></span>WtSynth</a>
+      <p>Инструмент с открытым исходным кодом для WOP</p>
+      <div class="footer-links">
+        <a href="./">На главную</a>
+        <a href="https://github.com/Ohmdazz1e/WT_Synth/releases">Релизы</a>
+        <a href="https://github.com/Ohmdazz1e/WT_Synth/issues">Сообщить об ошибке</a>
+      </div>
+    </div>
+  </footer>
+</body>
+</html>

@@ -1,0 +1,187 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="Detailed WtSynth guide covering WOP synthesis, verification and repair, version upgrades/downgrades, save management, and PowerShell commands.">
+  <meta name="theme-color" content="#0d1413">
+  <title>User Guide · WtSynth</title>
+  <link rel="canonical" href="https://ohmdazz1e.github.io/WT_Synth/en/guide.html">
+  <link rel="alternate" hreflang="zh-CN" href="https://ohmdazz1e.github.io/WT_Synth/guide.html">
+  <link rel="alternate" hreflang="en" href="https://ohmdazz1e.github.io/WT_Synth/en/guide.html">
+  <link rel="alternate" hreflang="ru" href="https://ohmdazz1e.github.io/WT_Synth/ru/guide.html">
+  <link rel="alternate" hreflang="zh-TW" href="https://ohmdazz1e.github.io/WT_Synth/zh-TW/guide.html">
+  <link rel="alternate" hreflang="ja" href="https://ohmdazz1e.github.io/WT_Synth/ja/guide.html">
+  <link rel="alternate" hreflang="x-default" href="https://ohmdazz1e.github.io/WT_Synth/guide.html">
+  <link rel="icon" href="../icon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="../styles.css?v=3">
+  <script src="../site.js?v=3" defer></script>
+</head>
+<body>
+  <a class="skip-link" href="#main">Skip to content</a>
+  <header class="site-header">
+    <div class="wrap header-inner">
+      <a class="brand" href="./" aria-label="WtSynth home"><span class="mark" aria-hidden="true"></span>WtSynth</a>
+      <nav aria-label="Primary navigation">
+        <a href="./#features">Features</a>
+        <a href="./guide.html" aria-current="page">Guide</a>
+        <a href="./#faq">FAQ</a>
+      </nav>
+      <div class="header-actions">
+        <details class="lang-switcher">
+          <summary aria-label="Change language">
+            <svg class="lang-icon" viewBox="0 0 16 16" width="15" height="15" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.35">
+              <circle cx="8" cy="8" r="6.25"></circle>
+              <path d="M1.9 8h12.2M8 1.75c1.75 1.85 2.65 4 2.65 6.25S9.75 12.4 8 14.25M8 1.75C6.25 3.6 5.35 5.75 5.35 8s.9 4.4 2.65 6.25"></path>
+            </svg>
+            <span class="lang-label-full">English</span>
+            <span class="lang-label-short" aria-hidden="true">EN</span>
+            <span class="lang-caret" aria-hidden="true"></span>
+          </summary>
+          <ul class="lang-menu" aria-label="Select language">
+            <li><a href="../guide.html" lang="zh-CN" hreflang="zh-CN" data-lang="zh-CN">简体中文</a></li>
+            <li><a href="./guide.html" lang="en" hreflang="en" data-lang="en" aria-current="true">English</a></li>
+            <li><a href="../ru/guide.html" lang="ru" hreflang="ru" data-lang="ru">Русский</a></li>
+            <li><a href="../zh-TW/guide.html" lang="zh-TW" hreflang="zh-TW" data-lang="zh-TW">繁體中文</a></li>
+            <li><a href="../ja/guide.html" lang="ja" hreflang="ja" data-lang="ja">日本語</a></li>
+          </ul>
+        </details>
+        <a class="repo-link" href="https://github.com/Ohmdazz1e/WT_Synth" aria-label="GitHub repository">GitHub</a>
+      </div>
+    </div>
+  </header>
+
+  <main id="main">
+    <div class="guide-header">
+      <div class="wrap guide-heading">
+        <div>
+          <h1>WtSynth User Guide</h1>
+          <p>Synthesize WOP from scratch on Windows, or maintain an existing offline installation.</p>
+        </div>
+        <a class="button primary" href="https://github.com/Ohmdazz1e/WT_Synth/releases/latest">Download WtSynth</a>
+      </div>
+    </div>
+
+    <div class="wrap guide-layout">
+      <nav class="guide-nav" aria-label="On this page">
+        <p>On this page</p>
+        <ul>
+          <li><a href="#prepare">Preparation</a></li>
+          <li><a href="#synthesize">Fresh synthesis</a></li>
+          <li><a href="#strategies">Strategies &amp; disk space</a></li>
+          <li><a href="#verify">Verify &amp; targeted repair</a></li>
+          <li><a href="#migrate">Upgrades, downgrades &amp; saves</a></li>
+          <li><a href="#troubleshoot">Troubleshooting</a></li>
+          <li><a href="#cli">PowerShell examples</a></li>
+        </ul>
+      </nav>
+
+      <div class="guide-body">
+        <p class="guide-note gui-notice"><strong>UI language note:</strong> The <code>WtSynth.exe</code> desktop interface is currently in Simplified Chinese. Original Chinese labels are shown in parentheses throughout this guide so you can match every tab and button easily.</p>
+        <section id="prepare" aria-labelledby="prepare-title">
+          <h2 id="prepare-title">Preparation</h2>
+          <ul class="guide-list">
+            <li><strong>Tool and runtime.</strong> Download <code>WtSynth.exe</code> from GitHub Releases. If Windows reports a missing runtime, install Microsoft's <a href="https://dotnet.microsoft.com/en-us/download/dotnet/8.0">.NET 8 Desktop Runtime (x64)</a>.</li>
+            <li><strong>Patch pack for your target version.</strong> GitHub Releases distributes the tool only. Prepare the matching <code>.wtpack</code> file (such as a WOP 0.9.5 pack) separately. For split packs, keep original filenames (<code>.001</code>, <code>.002</code>, etc.) in the same folder.</li>
+            <li><strong>Donor directory and output folder.</strong> Standard packs require an existing Steam or Gaijin War Thunder installation on your PC. Prepare an empty output folder, such as <code>D:\Games\WOP_0.9.5</code>. Local donor files can be skipped when using a full standalone pack.</li>
+          </ul>
+        </section>
+
+        <section id="synthesize" aria-labelledby="synthesize-title">
+          <h2 id="synthesize-title">Fresh synthesis</h2>
+          <ol class="steps">
+            <li><h3>Select local donor files</h3><p>Open the Synthesize tab (<code>合成安装</code>) in <code>WtSynth.exe</code>. Under Local Donors (<code>本地素材</code>), click Auto-detect (<code>自动探测</code>); if nothing is found, click Add Folder (<code>添加目录...</code>) and select your live War Thunder root directory. You may add multiple compatible installs.</p></li>
+            <li><h3>Load the pack and confirm target version</h3><p>Click Browse Pack/Volumes (<code>浏览包/分卷...</code>) and choose a single <code>.wtpack</code> file or the first volume <code>.wtpack.001</code>. If the pack is password-protected, enter the password and click Verify / Load (<code>验证 / 载入</code>). Confirm the Target Version (<code>目标版本</code>) and Target Directory (<code>目标目录</code>).</p></li>
+            <li><h3>Choose saves and optional content</h3><p>For a first-time install, keep the default Saves (<code>存档</code>) option or pick a starter/full-unlock template. To carry over existing progress, choose to inherit WOP saves and point to an older WOP root or <code>Save</code> folder. Check Include Optional Infantry Pack (<code>包含可选步兵包</code>) if needed and available in your donors or pack.</p></li>
+            <li><h3>Dry run before writing</h3><p>Click Plan (<code>预演方案</code>) to inspect missing required files, hardlink and copy counts, and estimated disk usage. Once all required files are satisfied and disk space is sufficient, click Start Synthesis (<code>开始合成</code>). When finished, launch <code>WarThunderOffline.exe</code> from the output folder.</p></li>
+          </ol>
+        </section>
+
+        <section id="strategies" aria-labelledby="strategies-title">
+          <h2 id="strategies-title">Strategies &amp; disk space</h2>
+          <dl class="guide-options">
+            <div><dt>Smaller size</dt><dd>Shown as <code>最小体积 · 复用所有相同文件</code> in the GUI. Reuses every matching local file first — try a dry run with this mode when you have a matching live client.</dd></div>
+            <div><dt>Better compatibility</dt><dd>Shown as <code>兼容优先 · 仅复用 3D 模型与贴图</code> in the GUI. Reuses matching 3D models and textures while extracting other files from the pack, depending on pack contents.</dd></div>
+            <div><dt>Full standalone</dt><dd>Shown as <code>独立释放 · 仅使用补丁包</code> in the GUI. For full standalone packs where every required file is extracted directly from the pack with zero donor dependency.</dd></div>
+          </dl>
+          <p class="guide-note">When the donor and output folders are on the same NTFS volume, eligible files are reused via hardlinks with zero extra disk space. Across different volumes, files are copied. If you want independent copies, open Advanced Options (<code>高级选项</code>), check Force Copy (<code>强制复制</code>), and run a dry run again to recheck disk space.</p>
+        </section>
+
+        <section id="verify" aria-labelledby="verify-title">
+          <h2 id="verify-title">Verify &amp; targeted repair</h2>
+          <ol class="steps">
+            <li><h3>Choose the right baseline</h3><p>Open the Integrity Verification tab (<code>完整性校验</code>) and pick your installed version under SHA-256 Baseline (<code>SHA-256 基准表</code>). WOP 0.9.5 is built in; for other versions, click Import External SHA/Recipe (<code>外部导入 SHA/配方...</code>) to load a recipe, a pack containing one, or a <code>.sha256</code> manifest. Set Target Directory (<code>待校验游戏目录</code>) to your WOP root.</p></li>
+            <li><h3>Pick verification depth</h3><p>Use Quick Sampling (<code>快速抽样</code>) for routine checks of file presence, size, and sampled hashes. Switch to Full SHA-256 (<code>完整 SHA-256</code>) and click Start Verify (<code>开始校验</code>) when troubleshooting crashes or suspected corruption. Leave Strict Save & Config Check (<code>严格校验存档与配置</code>) unchecked during normal checks.</p></li>
+            <li><h3>Repair problems and re-verify</h3><p>Select donors and a patch pack that can supply missing files on the Synthesize tab (<code>合成安装</code>), then return here and click Repair Problem Files (<code>修复异常文件</code>). WtSynth uses the current sources and strategy from the Synthesize tab to fix flagged entries. Run verification once more afterward.</p></li>
+          </ol>
+        </section>
+
+        <section id="migrate" aria-labelledby="migrate-title">
+          <h2 id="migrate-title">Upgrades, downgrades &amp; saves</h2>
+          <ol class="steps">
+            <li><h3>Pick current install and patch direction</h3><p>Close the game and offline launcher. Open the Version Migration tab (<code>版本迁移</code>), select your current local WOP folder and the upgrade or downgrade pack (click Verify / Load <code>验证 / 载入</code> if encrypted), and verify the displayed source and target versions.</p></li>
+            <li><h3>Choose output mode and inheritance</h3><p>To keep both versions side by side, choose Output to New Directory (<code>输出到新目录</code>). To update in place, choose In-place Migration (<code>原地迁移（保留 Save / Mod）</code>) and pick a save option that backs up <code>Save</code> automatically before updating. Review restore point, account selection, <code>Mod/</code>, and <code>client/config.blk</code> inheritance settings under Advanced Options (<code>高级选项</code>).</p></li>
+            <li><h3>Review the migration plan and run</h3><p>Click Preview Migration (<code>预演更迭</code>) to review files to keep, write, or clean up, plus any missing items. When everything looks right, click Start Migration (<code>开始迁移</code>). Afterward, verify with the target version's recipe before launching the game.</p></li>
+          </ol>
+        </section>
+
+        <section id="troubleshoot" aria-labelledby="troubleshoot-title">
+          <h2 id="troubleshoot-title">Troubleshooting</h2>
+          <div class="questions guide-questions">
+            <details><summary>Dry run reports missing required files</summary><p>Check that your target recipe, patch pack version, and donor client versions match. Add a compatible live client or donor folder and run Plan again. If files are still missing, report the missing paths and version details to the pack publisher.</p></details>
+            <details><summary>Split volumes will not open or report corruption</summary><p>Make sure you selected the first volume (<code>.001</code>) and that all parts are in the same folder with consecutive numbers and matching filenames. Verify each part against the publisher's SHA-256 list and re-download any mismatch. For encrypted packs, double-check the password.</p></details>
+            <details><summary>Not enough disk space or hardlinks cannot be created</summary><p>Check free space on the target drive. Hardlinks require the donor and output folders to be on the same NTFS volume with Force Copy (<code>强制复制</code>) unchecked under Advanced Options (<code>高级选项</code>). On a different volume, prepare enough free space for the copy and extraction total shown in the dry run.</p></details>
+            <details><summary>File-in-use errors during repair or migration</summary><p>Completely exit the game, the WOP launcher, and any related background processes, then run Plan again. If the error persists, note the locked file path and process name from the error message to locate what is holding it open.</p></details>
+          </div>
+        </section>
+
+        <section id="cli" aria-labelledby="cli-title">
+          <h2 id="cli-title">PowerShell examples</h2>
+          <p>Download <code>wt-synth.exe</code> from Releases and open PowerShell in its directory. Replace the donor, pack, and target paths with your own before running. For split packs, pass the first volume path.</p>
+          <div class="code-card">
+            <div class="code-heading">
+              <h3>Synthesis dry run</h3>
+              <button type="button" class="copy-button" data-copy-command="plan-command" data-copied-text="Copied." data-copy-error-text="Clipboard access failed. Select the text and copy manually." hidden>Copy command</button>
+            </div>
+            <pre><code id="plan-command">.\wt-synth.exe plan `
+  --donor "D:\Games\War Thunder" `
+  --pack ".\WOP_0.9.5_OfflinePatch.wtpack" `
+  --target "D:\Games\WOP_0.9.5"</code></pre>
+            <div class="code-notes">
+              <p>Once the plan looks good, replace <code>plan</code> with <code>synthesize</code> to execute.</p>
+              <p class="copy-status" role="status"></p>
+            </div>
+          </div>
+          <div class="code-card">
+            <div class="code-heading">
+              <h3>Full verification</h3>
+              <button type="button" class="copy-button" data-copy-command="verify-command" data-copied-text="Copied." data-copy-error-text="Clipboard access failed. Select the text and copy manually." hidden>Copy command</button>
+            </div>
+            <pre><code id="verify-command">.\wt-synth.exe verify `
+  --recipe ".\WOP_0.9.5_OfflinePatch.wtpack" `
+  --target "D:\Games\WOP_0.9.5" `
+  --mode full</code></pre>
+            <div class="code-notes">
+              <p>This uses the recipe embedded in the pack. You can also pass a standalone recipe or <code>.sha256</code> manifest to <code>--recipe</code>.</p>
+              <p class="copy-status" role="status"></p>
+            </div>
+          </div>
+          <p><a href="https://github.com/Ohmdazz1e/WT_Synth#readme">View pack building, splitting, and other CLI commands on GitHub</a></p>
+        </section>
+      </div>
+    </div>
+  </main>
+
+  <footer class="site-footer">
+    <div class="wrap footer-inner">
+      <a class="brand" href="./" aria-label="WtSynth home"><span class="mark" aria-hidden="true"></span>WtSynth</a>
+      <p>Open-source utility for WOP</p>
+      <div class="footer-links">
+        <a href="./">Back to home</a>
+        <a href="https://github.com/Ohmdazz1e/WT_Synth/releases">Releases</a>
+        <a href="https://github.com/Ohmdazz1e/WT_Synth/issues">Issues</a>
+      </div>
+    </div>
+  </footer>
+</body>
+</html>

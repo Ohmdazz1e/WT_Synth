@@ -1,0 +1,151 @@
+<!doctype html>
+<html lang="ja">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="WtSynth は Windows 向けの War Thunder Offline (WOP) ツールです。ローカルのゲームファイルを再利用して WOP 環境の合成・検証・修復・バージョン移行を行います。">
+  <meta name="theme-color" content="#0d1413">
+  <title>WtSynth · War Thunder オフライン版 合成・検証ツール</title>
+  <link rel="canonical" href="https://ohmdazz1e.github.io/WT_Synth/ja/">
+  <link rel="alternate" hreflang="zh-CN" href="https://ohmdazz1e.github.io/WT_Synth/">
+  <link rel="alternate" hreflang="en" href="https://ohmdazz1e.github.io/WT_Synth/en/">
+  <link rel="alternate" hreflang="ru" href="https://ohmdazz1e.github.io/WT_Synth/ru/">
+  <link rel="alternate" hreflang="zh-TW" href="https://ohmdazz1e.github.io/WT_Synth/zh-TW/">
+  <link rel="alternate" hreflang="ja" href="https://ohmdazz1e.github.io/WT_Synth/ja/">
+  <link rel="alternate" hreflang="x-default" href="https://ohmdazz1e.github.io/WT_Synth/">
+  <link rel="icon" href="../icon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="../styles.css?v=3">
+  <script src="../site.js?v=3" defer></script>
+</head>
+<body>
+  <a class="skip-link" href="#main">本文へスキップ</a>
+  <header class="site-header">
+    <div class="wrap header-inner">
+      <a class="brand" href="./" aria-label="WtSynth ホーム"><span class="mark" aria-hidden="true"></span>WtSynth</a>
+      <nav aria-label="サイトナビゲーション">
+        <a href="#features">機能</a>
+        <a href="./guide.html">使い方ガイド</a>
+        <a href="#faq">よくある質問</a>
+      </nav>
+      <div class="header-actions">
+        <details class="lang-switcher">
+          <summary aria-label="言語を切り替え">
+            <svg class="lang-icon" viewBox="0 0 16 16" width="15" height="15" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.35">
+              <circle cx="8" cy="8" r="6.25"></circle>
+              <path d="M1.9 8h12.2M8 1.75c1.75 1.85 2.65 4 2.65 6.25S9.75 12.4 8 14.25M8 1.75C6.25 3.6 5.35 5.75 5.35 8s.9 4.4 2.65 6.25"></path>
+            </svg>
+            <span class="lang-label-full">日本語</span>
+            <span class="lang-label-short" aria-hidden="true">日本語</span>
+            <span class="lang-caret" aria-hidden="true"></span>
+          </summary>
+          <ul class="lang-menu" aria-label="言語を選択">
+            <li><a href="../" lang="zh-CN" hreflang="zh-CN" data-lang="zh-CN">简体中文</a></li>
+            <li><a href="../en/" lang="en" hreflang="en" data-lang="en">English</a></li>
+            <li><a href="../ru/" lang="ru" hreflang="ru" data-lang="ru">Русский</a></li>
+            <li><a href="../zh-TW/" lang="zh-TW" hreflang="zh-TW" data-lang="zh-TW">繁體中文</a></li>
+            <li><a href="./" lang="ja" hreflang="ja" data-lang="ja" aria-current="true">日本語</a></li>
+          </ul>
+        </details>
+        <a class="repo-link" href="https://github.com/Ohmdazz1e/WT_Synth" aria-label="GitHub リポジトリ">GitHub</a>
+      </div>
+    </div>
+  </header>
+
+  <main id="main">
+    <section class="hero" aria-labelledby="hero-title">
+      <div class="wrap hero-inner">
+        <div class="hero-copy">
+          <p class="eyebrow"><span class="eyebrow-line" aria-hidden="true"></span> WAR THUNDER OFFLINE</p>
+          <h1 id="hero-title">既存のゲームファイルを再利用し、<em>WOP オフライン版を合成</em></h1>
+          <p class="hero-description">WtSynth は Windows 向けツールです。ローカルの War Thunder クライアントと <code>.wtpack</code> パッチを組み合わせ、オフライン版の合成・検証・修復を行います。</p>
+          <div class="hero-actions">
+            <a class="button primary" href="https://github.com/Ohmdazz1e/WT_Synth/releases/latest">WtSynth をダウンロード</a>
+            <a class="button secondary" href="./guide.html">使い方ガイドを見る</a>
+          </div>
+          <ul class="hero-meta" aria-label="動作環境と内蔵レシピ">
+            <li>Windows x64</li><li>.NET 8</li><li>WOP 0.9.5 レシピ内蔵</li>
+          </ul>
+        </div>
+
+        <div class="plan-card" id="plan-card" data-mode="smaller">
+          <div class="plan-heading">
+            <p>合成プレビュー</p><span>方式イメージ</span>
+          </div>
+          <div class="plan-content">
+            <div class="mode-picker" role="group" aria-label="再利用方式のプレビューを切り替え">
+              <button type="button" data-mode="smaller" data-description="一致するローカルファイルを優先的に再利用し、残りのみパッチから展開します。" aria-pressed="true">最小サイズ</button>
+              <button type="button" data-mode="compat" data-description="一致する 3D モデルとテクスチャを再利用し、その他のファイルはパッチから優先展開します。" aria-pressed="false">互換性優先</button>
+              <button type="button" data-mode="absolute" data-description="完全独立パック使用時は、必要なファイルをすべてパッチから直接展開します。" aria-pressed="false">完全独立</button>
+            </div>
+            <div class="inputs" aria-hidden="true">
+              <div class="input local-input">
+                <span class="file-icon drive-icon"></span>
+                <div><strong>ローカル導入済み</strong><small>Steam / Gaijin</small></div>
+              </div>
+              <div class="input pack-input">
+                <span class="file-icon pack-icon"></span>
+                <div><strong>合成パッチ</strong><small>.wtpack</small></div>
+              </div>
+            </div>
+            <div class="flow" aria-hidden="true"><span></span></div>
+            <div class="plan-output">
+              <span class="folder-icon" aria-hidden="true"></span>
+              <div><strong>WOP オフライン環境</strong><small>出力フォルダ</small></div>
+            </div>
+            <p class="mode-description" id="mode-description" aria-live="polite">一致するローカルファイルを優先的に再利用し、残りのみパッチから展開します。</p>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section class="section features" id="features" aria-labelledby="features-title">
+      <div class="wrap">
+        <p class="eyebrow">機能</p>
+        <h2 id="features-title">構築、検証、バージョン移行を一括対応</h2>
+        <div class="feature-grid">
+          <article class="feature">
+            <span class="feature-icon reuse-icon" aria-hidden="true"></span>
+            <h3>複数ソースの再利用</h3>
+            <p>1 つ以上のローカル環境から一致ファイルを探索。同一 NTFS ボリュームならハードリンクで再利用し、別ドライブ時は自動コピーします。</p>
+          </article>
+          <article class="feature">
+            <span class="feature-icon verify-icon" aria-hidden="true"></span>
+            <h3>整合性検証と修復</h3>
+            <p>高速サンプリングまたは完全 SHA-256 検証で欠損・破損ファイルを特定し、異常箇所のみを的確に修復します。</p>
+          </article>
+          <article class="feature">
+            <span class="feature-icon delta-icon" aria-hidden="true"></span>
+            <h3>バージョン移行</h3>
+            <p>双方向の差分パッチを作成・適用可能。上書き移行や別フォルダ出力に対応し、セーブデータのバックアップや引き継ぎも行えます。</p>
+          </article>
+        </div>
+      </div>
+    </section>
+
+    <section class="section faq" id="faq" aria-labelledby="faq-title">
+      <div class="wrap faq-grid">
+        <div><p class="eyebrow">はじめに</p><h2 id="faq-title">よくある質問</h2></div>
+        <div class="questions">
+          <details><summary>WtSynth のダウンロードにゲームファイルも含まれますか？</summary><p>GitHub Releases で配布しているのは WtSynth の GUI と CLI ツールのみです。WOP の合成には対応する <code>.wtpack</code> パッチが別途必要です。通常パックにはローカルの War Thunder クライアントも必要ですが、完全独立パックは単体で利用できます。</p></details>
+          <details><summary>分割ボリュームのパッチは事前に結合する必要がありますか？</summary><p>いいえ。<code>.wtpack.001</code> をそのまま開けます。同じシリーズの分割ファイルを同一フォルダに置いておけば、WtSynth が必要な巻を自動で読み込みます。</p></details>
+          <details><summary>起動時にランタイム不足のメッセージが出る場合は？</summary><p>Microsoft の <a href="https://dotnet.microsoft.com/ja-jp/download/dotnet/8.0">.NET 8 デスクトップ ランタイム（Windows x64）</a> をインストールしてから <code>WtSynth.exe</code> を再起動してください。</p></details>
+          <details><summary>自分でパッチパックを作成できますか？</summary><p>はい。GUI のパック作成タブ（<code>制作补丁包</code>）や、CLI の <code>pack</code>・<code>diff-pack</code> コマンドで作成できます。最小サイズ、互換性優先、完全独立の 3 方式から選択可能です。</p></details>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="site-footer">
+    <div class="wrap footer-inner">
+      <a class="brand" href="./" aria-label="WtSynth ホーム"><span class="mark" aria-hidden="true"></span>WtSynth</a>
+      <p>WOP 向けオープンソースツール</p>
+      <div class="footer-links">
+        <a href="./guide.html">使い方ガイド</a>
+        <a href="https://github.com/Ohmdazz1e/WT_Synth/releases">リリース</a>
+        <a href="https://github.com/Ohmdazz1e/WT_Synth/issues">不具合報告</a>
+        <a href="https://github.com/Ohmdazz1e/WT_Synth/blob/main/LICENSE">MIT ライセンス</a>
+      </div>
+    </div>
+  </footer>
+</body>
+</html>

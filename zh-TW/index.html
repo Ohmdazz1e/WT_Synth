@@ -1,0 +1,151 @@
+<!doctype html>
+<html lang="zh-TW">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="WtSynth 是面向 Windows 的戰爭雷霆離線版工具。重複利用本機遊戲檔案，合成、校驗、修復或更迭 WOP 安裝。">
+  <meta name="theme-color" content="#0d1413">
+  <title>WtSynth · 戰爭雷霆離線版合成與校驗</title>
+  <link rel="canonical" href="https://ohmdazz1e.github.io/WT_Synth/zh-TW/">
+  <link rel="alternate" hreflang="zh-CN" href="https://ohmdazz1e.github.io/WT_Synth/">
+  <link rel="alternate" hreflang="en" href="https://ohmdazz1e.github.io/WT_Synth/en/">
+  <link rel="alternate" hreflang="ru" href="https://ohmdazz1e.github.io/WT_Synth/ru/">
+  <link rel="alternate" hreflang="zh-TW" href="https://ohmdazz1e.github.io/WT_Synth/zh-TW/">
+  <link rel="alternate" hreflang="ja" href="https://ohmdazz1e.github.io/WT_Synth/ja/">
+  <link rel="alternate" hreflang="x-default" href="https://ohmdazz1e.github.io/WT_Synth/">
+  <link rel="icon" href="../icon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="../styles.css?v=3">
+  <script src="../site.js?v=3" defer></script>
+</head>
+<body>
+  <a class="skip-link" href="#main">跳至正文</a>
+  <header class="site-header">
+    <div class="wrap header-inner">
+      <a class="brand" href="./" aria-label="WtSynth 首頁"><span class="mark" aria-hidden="true"></span>WtSynth</a>
+      <nav aria-label="網站導覽">
+        <a href="#features">功能</a>
+        <a href="./guide.html">使用指南</a>
+        <a href="#faq">常見問題</a>
+      </nav>
+      <div class="header-actions">
+        <details class="lang-switcher">
+          <summary aria-label="切換語言">
+            <svg class="lang-icon" viewBox="0 0 16 16" width="15" height="15" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.35">
+              <circle cx="8" cy="8" r="6.25"></circle>
+              <path d="M1.9 8h12.2M8 1.75c1.75 1.85 2.65 4 2.65 6.25S9.75 12.4 8 14.25M8 1.75C6.25 3.6 5.35 5.75 5.35 8s.9 4.4 2.65 6.25"></path>
+            </svg>
+            <span class="lang-label-full">繁體中文</span>
+            <span class="lang-label-short" aria-hidden="true">繁中</span>
+            <span class="lang-caret" aria-hidden="true"></span>
+          </summary>
+          <ul class="lang-menu" aria-label="選擇語言">
+            <li><a href="../" lang="zh-CN" hreflang="zh-CN" data-lang="zh-CN">简体中文</a></li>
+            <li><a href="../en/" lang="en" hreflang="en" data-lang="en">English</a></li>
+            <li><a href="../ru/" lang="ru" hreflang="ru" data-lang="ru">Русский</a></li>
+            <li><a href="./" lang="zh-TW" hreflang="zh-TW" data-lang="zh-TW" aria-current="true">繁體中文</a></li>
+            <li><a href="../ja/" lang="ja" hreflang="ja" data-lang="ja">日本語</a></li>
+          </ul>
+        </details>
+        <a class="repo-link" href="https://github.com/Ohmdazz1e/WT_Synth">GitHub 原始碼</a>
+      </div>
+    </div>
+  </header>
+
+  <main id="main">
+    <section class="hero" aria-labelledby="hero-title">
+      <div class="wrap hero-inner">
+        <div class="hero-copy">
+          <p class="eyebrow"><span class="eyebrow-line" aria-hidden="true"></span> WAR THUNDER OFFLINE</p>
+          <h1 id="hero-title">重複利用既有遊戲檔案，<br class="hero-break"><em>合成 WOP 離線版</em></h1>
+          <p class="hero-description">WtSynth 是一個 Windows 工具。它結合本機戰雷安裝與 <code>.wtpack</code> 補丁包，合成、校驗並修復戰爭雷霆離線版。</p>
+          <div class="hero-actions">
+            <a class="button primary" href="https://github.com/Ohmdazz1e/WT_Synth/releases/latest">下載 WtSynth</a>
+            <a class="button secondary" href="./guide.html">查看使用指南</a>
+          </div>
+          <ul class="hero-meta" aria-label="系統需求與內建配方">
+            <li>Windows x64</li><li>.NET 8</li><li>內建 WOP 0.9.5 配方</li>
+          </ul>
+        </div>
+
+        <div class="plan-card" id="plan-card" data-mode="smaller">
+          <div class="plan-heading">
+            <p>合成預演</p><span>策略示意</span>
+          </div>
+          <div class="plan-content">
+            <div class="mode-picker" role="group" aria-label="切換重複利用策略示意">
+              <button type="button" data-mode="smaller" data-description="優先重複利用相符的本機檔案，補丁包提供其餘所需檔案。" aria-pressed="true">更小體積</button>
+              <button type="button" data-mode="compat" data-description="優先重複利用相符的模型與貼圖，其餘檔案優先從補丁包擷取。" aria-pressed="false">更好相容</button>
+              <button type="button" data-mode="absolute" data-description="使用全量獨立包時，所需檔案皆可直接從補丁包擷取。" aria-pressed="false">全量獨立</button>
+            </div>
+            <div class="inputs" aria-hidden="true">
+              <div class="input local-input">
+                <span class="file-icon drive-icon"></span>
+                <div><strong>本機安裝</strong><small>Steam / Gaijin</small></div>
+              </div>
+              <div class="input pack-input">
+                <span class="file-icon pack-icon"></span>
+                <div><strong>合成補丁</strong><small>.wtpack</small></div>
+              </div>
+            </div>
+            <div class="flow" aria-hidden="true"><span></span></div>
+            <div class="plan-output">
+              <span class="folder-icon" aria-hidden="true"></span>
+              <div><strong>WOP 離線安裝</strong><small>目標資料夾</small></div>
+            </div>
+            <p class="mode-description" id="mode-description" aria-live="polite">優先重複利用相符的本機檔案，補丁包提供其餘所需檔案。</p>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section class="section features" id="features" aria-labelledby="features-title">
+      <div class="wrap">
+        <p class="eyebrow">功能</p>
+        <h2 id="features-title">安裝、校驗與版本更迭</h2>
+        <div class="feature-grid">
+          <article class="feature">
+            <span class="feature-icon reuse-icon" aria-hidden="true"></span>
+            <h3>多來源重複利用</h3>
+            <p>從一個或多個本機安裝尋找可用檔案。同一 NTFS 磁碟區以硬連結重複利用，跨磁碟區時自動複製。</p>
+          </article>
+          <article class="feature">
+            <span class="feature-icon verify-icon" aria-hidden="true"></span>
+            <h3>校驗與修復</h3>
+            <p>選擇快速抽樣或完整 SHA-256 校驗，找出遺失與損毀檔案，再依校驗結果精準修復。</p>
+          </article>
+          <article class="feature">
+            <span class="feature-icon delta-icon" aria-hidden="true"></span>
+            <h3>版本升降級</h3>
+            <p>製作與套用雙向差分補丁，支援原地更迭或輸出至新資料夾，可依需求備份與繼承存檔。</p>
+          </article>
+        </div>
+      </div>
+    </section>
+
+    <section class="section faq" id="faq" aria-labelledby="faq-title">
+      <div class="wrap faq-grid">
+        <div><p class="eyebrow">使用前</p><h2 id="faq-title">常見問題</h2></div>
+        <div class="questions">
+          <details><summary>下載 WtSynth 時會一併下載遊戲檔案嗎？</summary><p>GitHub Releases 僅提供 WtSynth 圖形介面與命令列工具。合成 WOP 需另外準備補丁包。一般合成包還需要本機戰雷安裝作為素材，全量獨立包則可單獨使用。</p></details>
+          <details><summary>分卷補丁需要先合併嗎？</summary><p>不必。直接開啟 <code>.wtpack.001</code> 即可。將同一套分卷放在同一個資料夾，WtSynth 會依需要讀取各卷。</p></details>
+          <details><summary>雙擊 WtSynth 後提示缺少執行環境怎麼辦？</summary><p>安裝微軟提供的 <a href="https://dotnet.microsoft.com/zh-tw/download/dotnet/8.0">.NET 8 桌面執行階段（Windows x64）</a>，然後重新開啟 <code>WtSynth.exe</code>。</p></details>
+          <details><summary>可以自己製作補丁包嗎？</summary><p>可以。在圖形介面開啟「製作補丁包」（<code>制作补丁包</code>），或使用 CLI 的 <code>pack</code> 與 <code>diff-pack</code> 指令，依需求選擇較小體積、較高相容性或全量獨立。</p></details>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="site-footer">
+    <div class="wrap footer-inner">
+      <a class="brand" href="./" aria-label="WtSynth 首頁"><span class="mark" aria-hidden="true"></span>WtSynth</a>
+      <p>面向 WOP 的開源工具</p>
+      <div class="footer-links">
+        <a href="./guide.html">使用指南</a>
+        <a href="https://github.com/Ohmdazz1e/WT_Synth/releases">發行版本</a>
+        <a href="https://github.com/Ohmdazz1e/WT_Synth/issues">問題回報</a>
+        <a href="https://github.com/Ohmdazz1e/WT_Synth/blob/main/LICENSE">MIT 授權</a>
+      </div>
+    </div>
+  </footer>
+</body>
+</html>

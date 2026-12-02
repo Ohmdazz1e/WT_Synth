@@ -1,0 +1,238 @@
+{
+  "common": {
+    "skipLink": "本文へスキップ",
+    "brandAria": "WtSynth ホーム",
+    "navAria": "サイトナビゲーション",
+    "navFeatures": "機能",
+    "navGuide": "使い方ガイド",
+    "navFaq": "よくある質問",
+    "langSwitcherAria": "言語を切り替え",
+    "langMenuAria": "言語を選択",
+    "repoLinkText": "GitHub",
+    "repoLinkAria": "GitHub リポジトリ",
+    "downloadCta": "WtSynth をダウンロード",
+    "footerTagline": "WOP 向けオープンソースツール",
+    "footerBackHome": "ホームへ戻る",
+    "footerReleases": "リリース",
+    "footerIssues": "不具合報告",
+    "footerLicense": "MIT ライセンス"
+  },
+  "home": {
+    "title": "WtSynth · War Thunder オフライン版 合成・検証ツール",
+    "metaDescription": "WtSynth は Windows 向けの War Thunder Offline (WOP) ツールです。ローカルのゲームファイルを再利用して WOP 環境の合成・検証・修復・バージョン移行を行います。",
+    "hero": {
+      "eyebrow": "WAR THUNDER OFFLINE",
+      "titleHtml": "既存のゲームファイルを再利用し、<em>WOP オフライン版を合成</em>",
+      "descriptionHtml": "WtSynth は Windows 向けツールです。ローカルの War Thunder クライアントと <code>.wtpack</code> パッチを組み合わせ、オフライン版の合成・検証・修復を行います。",
+      "guideCta": "使い方ガイドを見る",
+      "metaAria": "動作環境と内蔵レシピ",
+      "metaItems": [
+        "Windows x64",
+        ".NET 8",
+        "WOP 0.9.5 レシピ内蔵"
+      ]
+    },
+    "planCard": {
+      "title": "合成プレビュー",
+      "badge": "方式イメージ",
+      "pickerAria": "再利用方式のプレビューを切り替え",
+      "localTitle": "ローカル導入済み",
+      "localSub": "Steam / Gaijin",
+      "packTitle": "合成パッチ",
+      "packSub": ".wtpack",
+      "outputTitle": "WOP オフライン環境",
+      "outputSub": "出力フォルダ",
+      "modes": {
+        "smaller": {
+          "label": "最小サイズ",
+          "description": "一致するローカルファイルを優先的に再利用し、残りのみパッチから展開します。"
+        },
+        "compat": {
+          "label": "互換性優先",
+          "description": "一致する 3D モデルとテクスチャを再利用し、その他のファイルはパッチから優先展開します。"
+        },
+        "absolute": {
+          "label": "完全独立",
+          "description": "完全独立パック使用時は、必要なファイルをすべてパッチから直接展開します。"
+        }
+      }
+    },
+    "features": {
+      "eyebrow": "機能",
+      "title": "構築、検証、バージョン移行を一括対応",
+      "items": [
+        {
+          "title": "複数ソースの再利用",
+          "description": "1 つ以上のローカル環境から一致ファイルを探索。同一 NTFS ボリュームならハードリンクで再利用し、別ドライブ時は自動コピーします。"
+        },
+        {
+          "title": "整合性検証と修復",
+          "description": "高速サンプリングまたは完全 SHA-256 検証で欠損・破損ファイルを特定し、異常箇所のみを的確に修復します。"
+        },
+        {
+          "title": "バージョン移行",
+          "description": "双方向の差分パッチを作成・適用可能。上書き移行や別フォルダ出力に対応し、セーブデータのバックアップや引き継ぎも行えます。"
+        }
+      ]
+    },
+    "faq": {
+      "eyebrow": "はじめに",
+      "title": "よくある質問",
+      "items": [
+        {
+          "question": "WtSynth のダウンロードにゲームファイルも含まれますか？",
+          "answerHtml": "GitHub Releases で配布しているのは WtSynth の GUI と CLI ツールのみです。WOP の合成には対応する <code>.wtpack</code> パッチが別途必要です。通常パックにはローカルの War Thunder クライアントも必要ですが、完全独立パックは単体で利用できます。"
+        },
+        {
+          "question": "分割ボリュームのパッチは事前に結合する必要がありますか？",
+          "answerHtml": "いいえ。<code>.wtpack.001</code> をそのまま開けます。同じシリーズの分割ファイルを同一フォルダに置いておけば、WtSynth が必要な巻を自動で読み込みます。"
+        },
+        {
+          "question": "起動時にランタイム不足のメッセージが出る場合は？",
+          "answerHtml": "Microsoft の <a href=\"https://dotnet.microsoft.com/ja-jp/download/dotnet/8.0\">.NET 8 デスクトップ ランタイム（Windows x64）</a> をインストールしてから <code>WtSynth.exe</code> を再起動してください。"
+        },
+        {
+          "question": "自分でパッチパックを作成できますか？",
+          "answerHtml": "はい。GUI のパック作成タブ（<code>制作补丁包</code>）や、CLI の <code>pack</code>・<code>diff-pack</code> コマンドで作成できます。最小サイズ、互換性優先、完全独立の 3 方式から選択可能です。"
+        }
+      ]
+    }
+  },
+  "guide": {
+    "title": "使い方ガイド · WtSynth",
+    "metaDescription": "WtSynth の詳細ガイド。WOP の新規合成、検証・修復、バージョン移行、セーブ管理、PowerShell コマンド例を解説します。",
+    "header": {
+      "title": "WtSynth 使い方ガイド",
+      "subtitle": "Windows で WOP を新規構築する手順から、導入済みオフライン環境の保守まで。"
+    },
+    "toc": {
+      "aria": "ページ目次",
+      "title": "ページ目次",
+      "items": [
+        "事前準備",
+        "新規合成",
+        "再利用方式と空き容量",
+        "検証と的確な修復",
+        "アップグレード・ダウングレードとセーブ",
+        "トラブルシューティング",
+        "PowerShell 使用例"
+      ]
+    },
+    "guiNoticeHtml": "<strong>UI 言語について：</strong>現在 <code>WtSynth.exe</code> のデスクトップ画面は簡体字中国語表示です。本ガイドでは対応する画面上の表記を括弧内に併記しています。",
+    "prepare": {
+      "title": "事前準備",
+      "items": [
+        "<strong>ツールとランタイム。</strong> GitHub Releases から <code>WtSynth.exe</code> をダウンロードします。ランタイム不足が表示される場合は <a href=\"https://dotnet.microsoft.com/ja-jp/download/dotnet/8.0\">.NET 8 デスクトップ ランタイム（x64）</a> を導入してください。",
+        "<strong>対象バージョンのパッチパック。</strong> GitHub Releases ではツール本体のみ配布しています。WOP 0.9.5 用などの <code>.wtpack</code> を別途用意してください。分割パックの <code>.001</code>、<code>.002</code> 等はファイル名を変えず同一フォルダに配置します。",
+        "<strong>素材フォルダと出力先。</strong> 通常パックでは Steam 版または Gaijin 版の War Thunder クライアントが必要です。<code>D:\\Games\\WOP_0.9.5</code> のような空の出力先フォルダを用意してください。必須ファイルをすべて含む完全独立パックを使う場合は、ローカル素材を省略できます。"
+      ]
+    },
+    "synthesize": {
+      "title": "新規合成",
+      "steps": [
+        {
+          "title": "ローカル素材を選択",
+          "bodyHtml": "<code>WtSynth.exe</code> の合成インストールタブ（<code>合成安装</code>）を開きます。ローカル素材（<code>本地素材</code>）で自動検出（<code>自动探测</code>）を押し、見つからない場合はフォルダ追加（<code>添加目录...</code>）からオンライン版のルートフォルダを指定します。複数クライアントの追加も可能です。"
+        },
+        {
+          "title": "パックを読み込み対象バージョンを確認",
+          "bodyHtml": "パック／分割参照（<code>浏览包/分卷...</code>）から単一の <code>.wtpack</code> または先頭巻 <code>.wtpack.001</code> を選びます。パスワード付きの場合は入力して検証／読み込み（<code>验证 / 载入</code>）をクリックし、対象バージョン（<code>目标版本</code>）と出力フォルダ（<code>目标目录</code>）を確認します。"
+        },
+        {
+          "title": "セーブとオプション項目を選択",
+          "bodyHtml": "初回構築時はセーブ（<code>存档</code>）を既定のままにするか、初期空セーブ／全解放テンプレートを選べます。既存セーブを引き継ぐ場合は引き継ぎを選び、必要に応じて旧 WOP ルートまたは <code>Save</code> フォルダを指定します。歩兵パックが必要で素材やパックに含まれている場合はオプション歩兵パックを含める（<code>包含可选步兵包</code>）にチェックを入れます。"
+        },
+        {
+          "title": "プレビュー確認後に書き込み",
+          "bodyHtml": "プラン確認（<code>预演方案</code>）をクリックし、不足ファイル、ハードリンク数・コピー数、必要空き容量を確認します。問題なければ合成開始（<code>开始合成</code>）を実行し、完了後に出力先から <code>WarThunderOffline.exe</code> を起動します。"
+        }
+      ]
+    },
+    "strategies": {
+      "title": "再利用方式と空き容量",
+      "items": [
+        {
+          "term": "最小サイズ",
+          "descriptionHtml": "画面表記は <code>最小体积 · 复用所有相同文件</code>。一致するローカルファイルをすべて優先再利用します。対応するオンライン版がある場合はまずこの方式でプレビューを試してください。"
+        },
+        {
+          "term": "互換性優先",
+          "descriptionHtml": "画面表記は <code>兼容优先 · 仅复用 3D 模型与贴图</code>。一致する 3D モデルとテクスチャを再利用し、その他はパックから優先展開します（効果はパック内容に依存します）。"
+        },
+        {
+          "term": "完全独立",
+          "descriptionHtml": "画面表記は <code>独立释放 · 仅使用补丁包</code>。完全独立パック向けで、必須ファイルをすべてパック内から直接展開し、ローカル環境に依存しません。"
+        }
+      ],
+      "noteHtml": "素材と出力先が同一の NTFS ボリュームにある場合、条件を満たすファイルはハードリンクで追加容量なしに再利用されます。別ドライブ間ではコピーになります。独立したコピーを作りたい場合は詳細オプション（<code>高级选项</code>）で強制コピー（<code>强制复制</code>）を有効にし、再度プレビューで空き容量を確認してください。"
+    },
+    "verify": {
+      "title": "検証と的確な修復",
+      "steps": [
+        {
+          "title": "正しい検証基準を選択",
+          "bodyHtml": "整合性検証タブ（<code>完整性校验</code>）を開き、SHA-256 基準表（<code>SHA-256 基准表</code>）から導入済みバージョンのレシピを選びます。WOP 0.9.5 は内蔵済みで、他バージョンは外部 SHA／レシピ読込（<code>外部导入 SHA/配方...</code>）からレシピ、レシピ入りパック、または <code>.sha256</code> を読み込めます。検証対象フォルダ（<code>待校验游戏目录</code>）に WOP ルートを指定します。"
+        },
+        {
+          "title": "検証モードを選択",
+          "bodyHtml": "日常チェックには高速サンプリング（<code>快速抽样</code>）が便利です（存在・サイズ・抽出ハッシュを確認）。クラッシュ時や破損が疑われる場合は完全 SHA-256（<code>完整 SHA-256</code>）に切り替えて検証開始（<code>开始校验</code>）を実行します。通常はセーブと設定の厳格検証（<code>严格校验存档与配置</code>）のチェックを外したままにします。"
+        },
+        {
+          "title": "異常ファイルを修復して再検証",
+          "bodyHtml": "合成インストールタブ（<code>合成安装</code>）で不足ファイルを補える素材とパッチを設定し、検証タブに戻って異常ファイル修復（<code>修复异常文件</code>）をクリックします。合成タブのソースと方式で異常項目が修復されます。完了後、同じレシピで再検証してください。"
+        }
+      ]
+    },
+    "migrate": {
+      "title": "アップグレード・ダウングレードとセーブ",
+      "steps": [
+        {
+          "title": "現在の環境と差分パックを指定",
+          "bodyHtml": "ゲームとオフラインランチャーを終了します。左メニューのバージョン移行タブ（<code>版本迁移</code>）を開き、現在の WOP フォルダとアップグレード／ダウングレードパックを選び（暗号化パックは検証／読み込み <code>验证 / 载入</code> を実行）、表示される移行元・移行先バージョンを確認します。"
+        },
+        {
+          "title": "出力方式と引き継ぎ内容を設定",
+          "bodyHtml": "新旧バージョンを共存させる場合は別フォルダへ出力（<code>输出到新目录</code>）を選びます。既存環境を直接更新する場合はその場移行（<code>原地迁移（保留 Save / Mod）</code>）を選び、セーブ引き継ぎ設定で更新前の <code>Save</code> 自動バックアップを有効にしてください。詳細オプション（<code>高级选项</code>）で復元ポイント、アカウント選択、<code>Mod/</code>、<code>client/config.blk</code> の引き継ぎも確認します。"
+        },
+        {
+          "title": "移行プランを確認して実行",
+          "bodyHtml": "移行プレビュー（<code>预演更迭</code>）をクリックして保持・書き込み・削除対象や欠損の有無を確認します。問題なければ移行開始（<code>开始迁移</code>）を実行し、完了後は移行先バージョンのレシピで検証してから起動してください。"
+        }
+      ]
+    },
+    "troubleshoot": {
+      "title": "トラブルシューティング",
+      "items": [
+        {
+          "question": "プレビューで必須ファイルの不足が表示される",
+          "answerHtml": "対象レシピ、パッチパックのバージョン、選択した素材クライアントのバージョンが合っているか確認してください。互換性のあるオンライン版や素材フォルダを追加して再プレビューし、それでも不足する場合は不足パスとバージョンをパック配布者へ報告してください。"
+        },
+        {
+          "question": "分割パックが開けない、または破損エラーが出る",
+          "answerHtml": "先頭巻（<code>.001</code>）を選択しているか、全パートが連番・同一命名で同じフォルダに揃っているか確認してください。配布元の SHA-256 リストがある場合は各巻を照合し、不一致の巻を再ダウンロードします。暗号化パックではパスワードも再確認してください。"
+        },
+        {
+          "question": "空き容量不足またはハードリンク作成エラーが出る",
+          "answerHtml": "出力先ドライブの空き容量を確認してください。ハードリンクを使うには素材と出力先が同一 NTFS ボリュームにあり、詳細オプション（<code>高级选项</code>）の強制コピー（<code>强制复制</code>）がオフである必要があります。別ボリュームへ出力する場合は、プレビューのコピー・展開合計サイズ分の空き容量を確保してください。"
+        },
+        {
+          "question": "修復や移行時にファイル使用中エラーが出る",
+          "answerHtml": "ゲーム本体、WOP ランチャー、関連バックグラウンドプロセスを完全に終了してから再プレビューしてください。解決しない場合は、エラー表示のファイルパスとプロセス名を控えて占有元を確認します。"
+        }
+      ]
+    },
+    "cli": {
+      "title": "PowerShell 使用例",
+      "introHtml": "Releases から <code>wt-synth.exe</code> をダウンロードし、配置先フォルダで PowerShell を開きます。実行前に素材・パッチ・出力先パスを自分の環境に合わせて書き換えてください。分割パックでは先頭巻のパスを指定します。",
+      "copyButton": "コマンドをコピー",
+      "copiedStatus": "コピーしました。",
+      "copyErrorStatus": "クリップボードにアクセスできません。テキストを選択してコピーしてください。",
+      "planTitle": "合成プレビュー",
+      "planNoteHtml": "プレビュー結果を確認したら、コマンドの <code>plan</code> を <code>synthesize</code> に変えて実行します。",
+      "verifyTitle": "完全検証",
+      "verifyNoteHtml": "この例ではパック内蔵レシピを使用します。<code>--recipe</code> には同バージョンのレシピファイルや <code>.sha256</code> リストも指定できます。",
+      "moreHref": "https://github.com/Ohmdazz1e/WT_Synth#readme",
+      "moreText": "GitHub でパック作成・分割などの CLI コマンド一覧を見る"
+    }
+  }
+}

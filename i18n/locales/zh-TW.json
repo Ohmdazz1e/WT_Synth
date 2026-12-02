@@ -1,0 +1,238 @@
+{
+  "common": {
+    "skipLink": "跳至正文",
+    "brandAria": "WtSynth 首頁",
+    "navAria": "網站導覽",
+    "navFeatures": "功能",
+    "navGuide": "使用指南",
+    "navFaq": "常見問題",
+    "langSwitcherAria": "切換語言",
+    "langMenuAria": "選擇語言",
+    "repoLinkText": "GitHub 原始碼",
+    "repoLinkAria": null,
+    "downloadCta": "下載 WtSynth",
+    "footerTagline": "面向 WOP 的開源工具",
+    "footerBackHome": "返回首頁",
+    "footerReleases": "發行版本",
+    "footerIssues": "問題回報",
+    "footerLicense": "MIT 授權"
+  },
+  "home": {
+    "title": "WtSynth · 戰爭雷霆離線版合成與校驗",
+    "metaDescription": "WtSynth 是面向 Windows 的戰爭雷霆離線版工具。重複利用本機遊戲檔案，合成、校驗、修復或更迭 WOP 安裝。",
+    "hero": {
+      "eyebrow": "WAR THUNDER OFFLINE",
+      "titleHtml": "重複利用既有遊戲檔案，<br class=\"hero-break\"><em>合成 WOP 離線版</em>",
+      "descriptionHtml": "WtSynth 是一個 Windows 工具。它結合本機戰雷安裝與 <code>.wtpack</code> 補丁包，合成、校驗並修復戰爭雷霆離線版。",
+      "guideCta": "查看使用指南",
+      "metaAria": "系統需求與內建配方",
+      "metaItems": [
+        "Windows x64",
+        ".NET 8",
+        "內建 WOP 0.9.5 配方"
+      ]
+    },
+    "planCard": {
+      "title": "合成預演",
+      "badge": "策略示意",
+      "pickerAria": "切換重複利用策略示意",
+      "localTitle": "本機安裝",
+      "localSub": "Steam / Gaijin",
+      "packTitle": "合成補丁",
+      "packSub": ".wtpack",
+      "outputTitle": "WOP 離線安裝",
+      "outputSub": "目標資料夾",
+      "modes": {
+        "smaller": {
+          "label": "更小體積",
+          "description": "優先重複利用相符的本機檔案，補丁包提供其餘所需檔案。"
+        },
+        "compat": {
+          "label": "更好相容",
+          "description": "優先重複利用相符的模型與貼圖，其餘檔案優先從補丁包擷取。"
+        },
+        "absolute": {
+          "label": "全量獨立",
+          "description": "使用全量獨立包時，所需檔案皆可直接從補丁包擷取。"
+        }
+      }
+    },
+    "features": {
+      "eyebrow": "功能",
+      "title": "安裝、校驗與版本更迭",
+      "items": [
+        {
+          "title": "多來源重複利用",
+          "description": "從一個或多個本機安裝尋找可用檔案。同一 NTFS 磁碟區以硬連結重複利用，跨磁碟區時自動複製。"
+        },
+        {
+          "title": "校驗與修復",
+          "description": "選擇快速抽樣或完整 SHA-256 校驗，找出遺失與損毀檔案，再依校驗結果精準修復。"
+        },
+        {
+          "title": "版本升降級",
+          "description": "製作與套用雙向差分補丁，支援原地更迭或輸出至新資料夾，可依需求備份與繼承存檔。"
+        }
+      ]
+    },
+    "faq": {
+      "eyebrow": "使用前",
+      "title": "常見問題",
+      "items": [
+        {
+          "question": "下載 WtSynth 時會一併下載遊戲檔案嗎？",
+          "answerHtml": "GitHub Releases 僅提供 WtSynth 圖形介面與命令列工具。合成 WOP 需另外準備補丁包。一般合成包還需要本機戰雷安裝作為素材，全量獨立包則可單獨使用。"
+        },
+        {
+          "question": "分卷補丁需要先合併嗎？",
+          "answerHtml": "不必。直接開啟 <code>.wtpack.001</code> 即可。將同一套分卷放在同一個資料夾，WtSynth 會依需要讀取各卷。"
+        },
+        {
+          "question": "雙擊 WtSynth 後提示缺少執行環境怎麼辦？",
+          "answerHtml": "安裝微軟提供的 <a href=\"https://dotnet.microsoft.com/zh-tw/download/dotnet/8.0\">.NET 8 桌面執行階段（Windows x64）</a>，然後重新開啟 <code>WtSynth.exe</code>。"
+        },
+        {
+          "question": "可以自己製作補丁包嗎？",
+          "answerHtml": "可以。在圖形介面開啟「製作補丁包」（<code>制作补丁包</code>），或使用 CLI 的 <code>pack</code> 與 <code>diff-pack</code> 指令，依需求選擇較小體積、較高相容性或全量獨立。"
+        }
+      ]
+    }
+  },
+  "guide": {
+    "title": "使用指南 · WtSynth",
+    "metaDescription": "WtSynth 詳細使用指南，涵蓋 WOP 合成、校驗修復、版本升降級、存檔管理與 PowerShell 指令。",
+    "header": {
+      "title": "WtSynth 使用指南",
+      "subtitle": "在 Windows 上從零合成 WOP，或維護已經安裝的離線版本。"
+    },
+    "toc": {
+      "aria": "本頁目錄",
+      "title": "本頁目錄",
+      "items": [
+        "安裝前準備",
+        "全新合成",
+        "策略與磁碟空間",
+        "校驗與精準修復",
+        "升級、降級與存檔",
+        "常見問題排查",
+        "PowerShell 範例"
+      ]
+    },
+    "guiNoticeHtml": "<strong>介面語言說明：</strong>目前 <code>WtSynth.exe</code> 桌面端介面為簡體中文，以下步驟會在括號中附上介面上的簡體原名，方便對照操作。",
+    "prepare": {
+      "title": "安裝前準備",
+      "items": [
+        "<strong>工具與執行階段。</strong> 從 GitHub Releases 下載 <code>WtSynth.exe</code>。若 Windows 提示缺少執行階段，請安裝微軟的 <a href=\"https://dotnet.microsoft.com/zh-tw/download/dotnet/8.0\">.NET 8 桌面執行階段（x64）</a>。",
+        "<strong>目標版本的補丁包。</strong> GitHub Releases 僅提供工具本身，請另外準備對應的 <code>.wtpack</code>（例如 WOP 0.9.5 合成包）。分卷包的 <code>.001</code>、<code>.002</code> 等檔案請保留原名並放在同一個資料夾。",
+        "<strong>素材資料夾與輸出位置。</strong> 一般合成包通常需要電腦上既有的 Steam 或 Gaijin 版戰雷安裝，並準備一個獨立空資料夾作為輸出，例如 <code>D:\\Games\\WOP_0.9.5</code>。若使用包含全部必要檔案的獨立包，則可省略本機素材。"
+      ]
+    },
+    "synthesize": {
+      "title": "全新合成",
+      "steps": [
+        {
+          "title": "選取本機素材",
+          "bodyHtml": "開啟 <code>WtSynth.exe</code> 的「合成安裝」（<code>合成安装</code>）頁。先在「本機素材」（<code>本地素材</code>）區塊點「自動偵測」（<code>自动探测</code>）；若未找到安裝，請點「新增資料夾...」（<code>添加目录...</code>）選取線上版遊戲根目錄。手邊有多個可用安裝時可一併加入。"
+        },
+        {
+          "title": "載入補丁包並確認目標版本",
+          "bodyHtml": "點擊「瀏覽包/分卷...」（<code>浏览包/分卷...</code>），選取單一 <code>.wtpack</code> 或分卷首卷 <code>.wtpack.001</code>。若補丁包有密碼，請輸入發布者提供的密碼並點「驗證 / 載入」（<code>验证 / 载入</code>）。核對「目標版本」（<code>目标版本</code>）與「目標資料夾」（<code>目标目录</code>）。"
+        },
+        {
+          "title": "選擇存檔與選用內容",
+          "bodyHtml": "首次安裝可在「存檔」（<code>存档</code>）中維持預設，或選擇新建初始空存檔、全解鎖存檔。若有舊版存檔，請選擇繼承既有 WOP 存檔，並視需要指定舊版 WOP 根目錄或 <code>Save</code> 資料夾。需要步兵內容時勾選「包含選用步兵包」（<code>包含可选步兵包</code>），並確認素材或補丁包內含該內容。"
+        },
+        {
+          "title": "先預演，再寫入",
+          "bodyHtml": "點擊「預演方案」（<code>预演方案</code>），檢查缺少的必要檔案、硬連結與複製數量及預估額外空間。確認必要檔案齊全且磁碟空間足夠後，再點「開始合成」（<code>开始合成</code>）。完成後從輸出資料夾開啟 <code>WarThunderOffline.exe</code>。"
+        }
+      ]
+    },
+    "strategies": {
+      "title": "策略與磁碟空間",
+      "items": [
+        {
+          "term": "更小體積",
+          "descriptionHtml": "介面中為「<code>最小体积 · 复用所有相同文件</code>」。優先重複利用所有相符的本機檔案；已有與補丁包相符的線上版時，建議先用此選項預演。"
+        },
+        {
+          "term": "更好相容",
+          "descriptionHtml": "介面中為「<code>兼容优先 · 仅复用 3D 模型与贴图</code>」。優先重複利用相符的 3D 模型與貼圖，其餘檔案優先從包內擷取，實際效果視補丁包內容而定。"
+        },
+        {
+          "term": "全量獨立",
+          "descriptionHtml": "介面中為「<code>独立释放 · 仅使用补丁包</code>」。搭配全量獨立包使用，所有必要檔案皆直接從包內釋放，無須本機線上版客戶端。"
+        }
+      ],
+      "noteHtml": "當素材與輸出位於同一個 NTFS 磁碟區時，符合條件的檔案會以硬連結重複利用（不佔額外空間）；跨磁碟區則會複製。若希望檔案各自獨立，請在「進階選項」（<code>高级选项</code>）中勾選「強制複製」（<code>强制复制</code>）並重新預演確認空間。"
+    },
+    "verify": {
+      "title": "校驗與精準修復",
+      "steps": [
+        {
+          "title": "選對校驗基準",
+          "bodyHtml": "進入「完整性校驗」（<code>完整性校验</code>）頁，在「SHA-256 基準表」（<code>SHA-256 基准表</code>）選擇目前安裝對應的配方。WOP 0.9.5 可直接選用內建配方，其他版本請點「外部匯入 SHA/配方...」（<code>外部导入 SHA/配方...</code>）載入配方、內含配方的補丁包或 <code>.sha256</code> 清單，並將「待校驗遊戲資料夾」（<code>待校验游戏目录</code>）設為 WOP 根目錄。"
+        },
+        {
+          "title": "選擇校驗深度",
+          "bodyHtml": "日常檢查可使用「快速抽樣」（<code>快速抽样</code>），檢查檔案是否存在、大小與抽樣雜湊值。遇到閃退、懷疑損毀或需逐位元組核實時，切換為「完整 SHA-256」（<code>完整 SHA-256</code>）後點「開始校驗」（<code>开始校验</code>）。平常維持「嚴格校驗存檔與設定」（<code>严格校验存档与配置</code>）未勾選，以免覆蓋個人設定。"
+        },
+        {
+          "title": "修復異常項目並複查",
+          "bodyHtml": "先在「合成安裝」（<code>合成安装</code>）頁選好能提供缺檔的素材與補丁包，再回到校驗頁點擊「修復異常檔案」（<code>修复异常文件</code>）。工具會沿用合成頁目前的來源與策略修復異常項目。完成後請用同一配方再校驗一次。"
+        }
+      ]
+    },
+    "migrate": {
+      "title": "升級、降級與存檔",
+      "steps": [
+        {
+          "title": "指定舊版安裝與補丁方向",
+          "bodyHtml": "先關閉遊戲與離線啟動器。進入左側「版本遷移」（<code>版本迁移</code>）頁，選擇目前的本機 WOP 資料夾以及升級或降級包（加密包請先點「驗證 / 載入」<code>验证 / 载入</code>），並核對顯示的來源版本與目標版本。"
+        },
+        {
+          "title": "決定輸出位置與繼承內容",
+          "bodyHtml": "想讓兩個版本並存，請選「輸出至新資料夾」（<code>输出到新目录</code>）並指定新路徑；想直接更新現有安裝，請選「原地遷移」（<code>原地迁移（保留 Save / Mod）</code>）並在「存檔繼承選項」（<code>存档继承选项</code>）啟用升級前自動備份原 <code>Save</code>。於「進階選項」（<code>高级选项</code>）核對還原點、帳號選擇、<code>Mod/</code> 與 <code>client/config.blk</code> 等繼承設定。"
+        },
+        {
+          "title": "檢查更迭計畫後執行",
+          "bodyHtml": "點擊「預演更迭」（<code>预演更迭</code>），檢視將保留、寫入與清理的檔案以及缺失項目。確認無誤後點「開始遷移」（<code>开始迁移</code>）。完成後以目標版本配方校驗一次，再啟動目標資料夾中的遊戲。"
+        }
+      ]
+    },
+    "troubleshoot": {
+      "title": "常見問題排查",
+      "items": [
+        {
+          "question": "預演提示缺少必要檔案",
+          "answerHtml": "先核對目標配方、補丁包版本與已選素材版本。加入可用的線上版或相容素材資料夾後重新預演；若仍缺檔，請將預演顯示的缺失路徑與版本回報給補丁包發布者。"
+        },
+        {
+          "question": "分卷打不開或提示補丁包損毀",
+          "answerHtml": "確認選取的是首卷（<code>.001</code>），且同一套分卷編號連續、檔名一致並位於同一個資料夾。若發布者提供 SHA-256 清單，請逐卷核對並重新下載缺失或不符的分卷；加密包亦請再次確認密碼。"
+        },
+        {
+          "question": "提示空間不足或無法建立硬連結",
+          "answerHtml": "檢查輸出磁碟區的剩餘空間。硬連結需要素材與輸出位於同一個 NTFS 磁碟區，且「進階選項」（<code>高级选项</code>）中的「強制複製」（<code>强制复制</code>）未勾選。若輸出至其他磁碟區，請依預演顯示的複製與釋放總量預留空間。"
+        },
+        {
+          "question": "修復或更迭時提示檔案被佔用",
+          "answerHtml": "完全關閉遊戲、WOP 啟動器及相關背景程序後重新預演。若仍發生錯誤，請記下訊息中的檔案路徑與程序名稱，方便排查佔用來源。"
+        }
+      ]
+    },
+    "cli": {
+      "title": "PowerShell 範例",
+      "introHtml": "從 Releases 下載 <code>wt-synth.exe</code>，在該資料夾開啟 PowerShell。執行前請將範例中的素材、補丁包與輸出路徑換成你的實際路徑；使用分卷時請填入首卷路徑。",
+      "copyButton": "複製指令",
+      "copiedStatus": "已複製。",
+      "copyErrorStatus": "無法存取剪貼簿，請選取文字手動複製。",
+      "planTitle": "合成預演",
+      "planNoteHtml": "確認預演結果無誤後，將指令中的 <code>plan</code> 換成 <code>synthesize</code> 即可執行。",
+      "verifyTitle": "完整校驗",
+      "verifyNoteHtml": "此處使用包內配方；也可將 <code>--recipe</code> 改為同版本的配方檔或 <code>.sha256</code> 清單路徑。",
+      "moreHref": "https://github.com/Ohmdazz1e/WT_Synth#常用开发端命令wt-synthexe",
+      "moreText": "查看封包製作、分卷與其他 CLI 指令"
+    }
+  }
+}

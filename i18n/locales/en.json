@@ -1,0 +1,238 @@
+{
+  "common": {
+    "skipLink": "Skip to content",
+    "brandAria": "WtSynth home",
+    "navAria": "Primary navigation",
+    "navFeatures": "Features",
+    "navGuide": "Guide",
+    "navFaq": "FAQ",
+    "langSwitcherAria": "Change language",
+    "langMenuAria": "Select language",
+    "repoLinkText": "GitHub",
+    "repoLinkAria": "GitHub repository",
+    "downloadCta": "Download WtSynth",
+    "footerTagline": "Open-source utility for WOP",
+    "footerBackHome": "Back to home",
+    "footerReleases": "Releases",
+    "footerIssues": "Issues",
+    "footerLicense": "MIT License"
+  },
+  "home": {
+    "title": "WtSynth · War Thunder Offline Synthesizer & Verifier",
+    "metaDescription": "WtSynth is a Windows utility for War Thunder Offline (WOP). Reuse local game files to synthesize, verify, repair, or migrate WOP installations.",
+    "hero": {
+      "eyebrow": "WAR THUNDER OFFLINE",
+      "titleHtml": "Reuse local game files to <em>build WOP offline</em>",
+      "descriptionHtml": "WtSynth is a Windows tool that combines your local War Thunder client with <code>.wtpack</code> patches to synthesize, verify, and repair War Thunder Offline.",
+      "guideCta": "Read the guide",
+      "metaAria": "System requirements and built-in recipe",
+      "metaItems": [
+        "Windows x64",
+        ".NET 8",
+        "Built-in WOP 0.9.5 recipe"
+      ]
+    },
+    "planCard": {
+      "title": "Synthesis Dry Run",
+      "badge": "Strategy Preview",
+      "pickerAria": "Switch reuse strategy preview",
+      "localTitle": "Local Install",
+      "localSub": "Steam / Gaijin",
+      "packTitle": "Patch Pack",
+      "packSub": ".wtpack",
+      "outputTitle": "WOP Offline Install",
+      "outputSub": "Target directory",
+      "modes": {
+        "smaller": {
+          "label": "Smaller size",
+          "description": "Reuses all matching local files first, extracting only the remaining files from the patch pack."
+        },
+        "compat": {
+          "label": "Better compat",
+          "description": "Reuses matching 3D models and textures while extracting other files from the patch pack."
+        },
+        "absolute": {
+          "label": "Standalone",
+          "description": "With a full standalone pack, all required files are extracted directly from the patch pack."
+        }
+      }
+    },
+    "features": {
+      "eyebrow": "FEATURES",
+      "title": "Install, verify, and migrate versions",
+      "items": [
+        {
+          "title": "Multi-source reuse",
+          "description": "Scans one or more local game installs for matching files. Uses NTFS hardlinks on the same volume and copies across volumes."
+        },
+        {
+          "title": "Verify & repair",
+          "description": "Run quick sampling checks or full SHA-256 verification to pinpoint missing or corrupted files and repair only what is broken."
+        },
+        {
+          "title": "Version migration",
+          "description": "Build and apply bidirectional differential patches in place or into a new folder, with save backup and inheritance options."
+        }
+      ]
+    },
+    "faq": {
+      "eyebrow": "BEFORE YOU START",
+      "title": "Frequently asked questions",
+      "items": [
+        {
+          "question": "Does downloading WtSynth include game files?",
+          "answerHtml": "GitHub Releases provides only the WtSynth GUI and CLI tools. You need a separate <code>.wtpack</code> patch pack for WOP. Standard packs also require a local War Thunder install as donor files, while full standalone packs work on their own."
+        },
+        {
+          "question": "Do I need to merge split volumes first?",
+          "answerHtml": "No. Open <code>.wtpack.001</code> directly. Keep all parts of the same split archive in one folder and WtSynth reads each volume on demand."
+        },
+        {
+          "question": "Windows says a runtime is missing when launching WtSynth?",
+          "answerHtml": "Install Microsoft's <a href=\"https://dotnet.microsoft.com/en-us/download/dotnet/8.0\">.NET 8 Desktop Runtime (Windows x64)</a>, then launch <code>WtSynth.exe</code> again."
+        },
+        {
+          "question": "Can I create my own patch packs?",
+          "answerHtml": "Yes. Open the Pack Builder tab (<code>制作补丁包</code>) in the GUI, or use the CLI <code>pack</code> and <code>diff-pack</code> commands. Choose between smaller size, better compatibility, or full standalone output."
+        }
+      ]
+    }
+  },
+  "guide": {
+    "title": "User Guide · WtSynth",
+    "metaDescription": "Detailed WtSynth guide covering WOP synthesis, verification and repair, version upgrades/downgrades, save management, and PowerShell commands.",
+    "header": {
+      "title": "WtSynth User Guide",
+      "subtitle": "Synthesize WOP from scratch on Windows, or maintain an existing offline installation."
+    },
+    "toc": {
+      "aria": "On this page",
+      "title": "On this page",
+      "items": [
+        "Preparation",
+        "Fresh synthesis",
+        "Strategies & disk space",
+        "Verify & targeted repair",
+        "Upgrades, downgrades & saves",
+        "Troubleshooting",
+        "PowerShell examples"
+      ]
+    },
+    "guiNoticeHtml": "<strong>UI language note:</strong> The <code>WtSynth.exe</code> desktop interface is currently in Simplified Chinese. Original Chinese labels are shown in parentheses throughout this guide so you can match every tab and button easily.",
+    "prepare": {
+      "title": "Preparation",
+      "items": [
+        "<strong>Tool and runtime.</strong> Download <code>WtSynth.exe</code> from GitHub Releases. If Windows reports a missing runtime, install Microsoft's <a href=\"https://dotnet.microsoft.com/en-us/download/dotnet/8.0\">.NET 8 Desktop Runtime (x64)</a>.",
+        "<strong>Patch pack for your target version.</strong> GitHub Releases distributes the tool only. Prepare the matching <code>.wtpack</code> file (such as a WOP 0.9.5 pack) separately. For split packs, keep original filenames (<code>.001</code>, <code>.002</code>, etc.) in the same folder.",
+        "<strong>Donor directory and output folder.</strong> Standard packs require an existing Steam or Gaijin War Thunder installation on your PC. Prepare an empty output folder, such as <code>D:\\Games\\WOP_0.9.5</code>. Local donor files can be skipped when using a full standalone pack."
+      ]
+    },
+    "synthesize": {
+      "title": "Fresh synthesis",
+      "steps": [
+        {
+          "title": "Select local donor files",
+          "bodyHtml": "Open the Synthesize tab (<code>合成安装</code>) in <code>WtSynth.exe</code>. Under Local Donors (<code>本地素材</code>), click Auto-detect (<code>自动探测</code>); if nothing is found, click Add Folder (<code>添加目录...</code>) and select your live War Thunder root directory. You may add multiple compatible installs."
+        },
+        {
+          "title": "Load the pack and confirm target version",
+          "bodyHtml": "Click Browse Pack/Volumes (<code>浏览包/分卷...</code>) and choose a single <code>.wtpack</code> file or the first volume <code>.wtpack.001</code>. If the pack is password-protected, enter the password and click Verify / Load (<code>验证 / 载入</code>). Confirm the Target Version (<code>目标版本</code>) and Target Directory (<code>目标目录</code>)."
+        },
+        {
+          "title": "Choose saves and optional content",
+          "bodyHtml": "For a first-time install, keep the default Saves (<code>存档</code>) option or pick a starter/full-unlock template. To carry over existing progress, choose to inherit WOP saves and point to an older WOP root or <code>Save</code> folder. Check Include Optional Infantry Pack (<code>包含可选步兵包</code>) if needed and available in your donors or pack."
+        },
+        {
+          "title": "Dry run before writing",
+          "bodyHtml": "Click Plan (<code>预演方案</code>) to inspect missing required files, hardlink and copy counts, and estimated disk usage. Once all required files are satisfied and disk space is sufficient, click Start Synthesis (<code>开始合成</code>). When finished, launch <code>WarThunderOffline.exe</code> from the output folder."
+        }
+      ]
+    },
+    "strategies": {
+      "title": "Strategies & disk space",
+      "items": [
+        {
+          "term": "Smaller size",
+          "descriptionHtml": "Shown as <code>最小体积 · 复用所有相同文件</code> in the GUI. Reuses every matching local file first — try a dry run with this mode when you have a matching live client."
+        },
+        {
+          "term": "Better compatibility",
+          "descriptionHtml": "Shown as <code>兼容优先 · 仅复用 3D 模型与贴图</code> in the GUI. Reuses matching 3D models and textures while extracting other files from the pack, depending on pack contents."
+        },
+        {
+          "term": "Full standalone",
+          "descriptionHtml": "Shown as <code>独立释放 · 仅使用补丁包</code> in the GUI. For full standalone packs where every required file is extracted directly from the pack with zero donor dependency."
+        }
+      ],
+      "noteHtml": "When the donor and output folders are on the same NTFS volume, eligible files are reused via hardlinks with zero extra disk space. Across different volumes, files are copied. If you want independent copies, open Advanced Options (<code>高级选项</code>), check Force Copy (<code>强制复制</code>), and run a dry run again to recheck disk space."
+    },
+    "verify": {
+      "title": "Verify & targeted repair",
+      "steps": [
+        {
+          "title": "Choose the right baseline",
+          "bodyHtml": "Open the Integrity Verification tab (<code>完整性校验</code>) and pick your installed version under SHA-256 Baseline (<code>SHA-256 基准表</code>). WOP 0.9.5 is built in; for other versions, click Import External SHA/Recipe (<code>外部导入 SHA/配方...</code>) to load a recipe, a pack containing one, or a <code>.sha256</code> manifest. Set Target Directory (<code>待校验游戏目录</code>) to your WOP root."
+        },
+        {
+          "title": "Pick verification depth",
+          "bodyHtml": "Use Quick Sampling (<code>快速抽样</code>) for routine checks of file presence, size, and sampled hashes. Switch to Full SHA-256 (<code>完整 SHA-256</code>) and click Start Verify (<code>开始校验</code>) when troubleshooting crashes or suspected corruption. Leave Strict Save & Config Check (<code>严格校验存档与配置</code>) unchecked during normal checks."
+        },
+        {
+          "title": "Repair problems and re-verify",
+          "bodyHtml": "Select donors and a patch pack that can supply missing files on the Synthesize tab (<code>合成安装</code>), then return here and click Repair Problem Files (<code>修复异常文件</code>). WtSynth uses the current sources and strategy from the Synthesize tab to fix flagged entries. Run verification once more afterward."
+        }
+      ]
+    },
+    "migrate": {
+      "title": "Upgrades, downgrades & saves",
+      "steps": [
+        {
+          "title": "Pick current install and patch direction",
+          "bodyHtml": "Close the game and offline launcher. Open the Version Migration tab (<code>版本迁移</code>), select your current local WOP folder and the upgrade or downgrade pack (click Verify / Load <code>验证 / 载入</code> if encrypted), and verify the displayed source and target versions."
+        },
+        {
+          "title": "Choose output mode and inheritance",
+          "bodyHtml": "To keep both versions side by side, choose Output to New Directory (<code>输出到新目录</code>). To update in place, choose In-place Migration (<code>原地迁移（保留 Save / Mod）</code>) and pick a save option that backs up <code>Save</code> automatically before updating. Review restore point, account selection, <code>Mod/</code>, and <code>client/config.blk</code> inheritance settings under Advanced Options (<code>高级选项</code>)."
+        },
+        {
+          "title": "Review the migration plan and run",
+          "bodyHtml": "Click Preview Migration (<code>预演更迭</code>) to review files to keep, write, or clean up, plus any missing items. When everything looks right, click Start Migration (<code>开始迁移</code>). Afterward, verify with the target version's recipe before launching the game."
+        }
+      ]
+    },
+    "troubleshoot": {
+      "title": "Troubleshooting",
+      "items": [
+        {
+          "question": "Dry run reports missing required files",
+          "answerHtml": "Check that your target recipe, patch pack version, and donor client versions match. Add a compatible live client or donor folder and run Plan again. If files are still missing, report the missing paths and version details to the pack publisher."
+        },
+        {
+          "question": "Split volumes will not open or report corruption",
+          "answerHtml": "Make sure you selected the first volume (<code>.001</code>) and that all parts are in the same folder with consecutive numbers and matching filenames. Verify each part against the publisher's SHA-256 list and re-download any mismatch. For encrypted packs, double-check the password."
+        },
+        {
+          "question": "Not enough disk space or hardlinks cannot be created",
+          "answerHtml": "Check free space on the target drive. Hardlinks require the donor and output folders to be on the same NTFS volume with Force Copy (<code>强制复制</code>) unchecked under Advanced Options (<code>高级选项</code>). On a different volume, prepare enough free space for the copy and extraction total shown in the dry run."
+        },
+        {
+          "question": "File-in-use errors during repair or migration",
+          "answerHtml": "Completely exit the game, the WOP launcher, and any related background processes, then run Plan again. If the error persists, note the locked file path and process name from the error message to locate what is holding it open."
+        }
+      ]
+    },
+    "cli": {
+      "title": "PowerShell examples",
+      "introHtml": "Download <code>wt-synth.exe</code> from Releases and open PowerShell in its directory. Replace the donor, pack, and target paths with your own before running. For split packs, pass the first volume path.",
+      "copyButton": "Copy command",
+      "copiedStatus": "Copied.",
+      "copyErrorStatus": "Clipboard access failed. Select the text and copy manually.",
+      "planTitle": "Synthesis dry run",
+      "planNoteHtml": "Once the plan looks good, replace <code>plan</code> with <code>synthesize</code> to execute.",
+      "verifyTitle": "Full verification",
+      "verifyNoteHtml": "This uses the recipe embedded in the pack. You can also pass a standalone recipe or <code>.sha256</code> manifest to <code>--recipe</code>.",
+      "moreHref": "https://github.com/Ohmdazz1e/WT_Synth#readme",
+      "moreText": "View pack building, splitting, and other CLI commands on GitHub"
+    }
+  }
+}

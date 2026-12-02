@@ -1,0 +1,151 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="WtSynth — утилита для Windows, позволяющая собирать, проверять, восстанавливать и обновлять War Thunder Offline (WOP) с повторным использованием локальных файлов игры.">
+  <meta name="theme-color" content="#0d1413">
+  <title>WtSynth · Сборка и проверка War Thunder Offline</title>
+  <link rel="canonical" href="https://ohmdazz1e.github.io/WT_Synth/ru/">
+  <link rel="alternate" hreflang="zh-CN" href="https://ohmdazz1e.github.io/WT_Synth/">
+  <link rel="alternate" hreflang="en" href="https://ohmdazz1e.github.io/WT_Synth/en/">
+  <link rel="alternate" hreflang="ru" href="https://ohmdazz1e.github.io/WT_Synth/ru/">
+  <link rel="alternate" hreflang="zh-TW" href="https://ohmdazz1e.github.io/WT_Synth/zh-TW/">
+  <link rel="alternate" hreflang="ja" href="https://ohmdazz1e.github.io/WT_Synth/ja/">
+  <link rel="alternate" hreflang="x-default" href="https://ohmdazz1e.github.io/WT_Synth/">
+  <link rel="icon" href="../icon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="../styles.css?v=3">
+  <script src="../site.js?v=3" defer></script>
+</head>
+<body>
+  <a class="skip-link" href="#main">Перейти к содержимому</a>
+  <header class="site-header">
+    <div class="wrap header-inner">
+      <a class="brand" href="./" aria-label="Главная страница WtSynth"><span class="mark" aria-hidden="true"></span>WtSynth</a>
+      <nav aria-label="Навигация по сайту">
+        <a href="#features">Функции</a>
+        <a href="./guide.html">Руководство</a>
+        <a href="#faq">Вопросы</a>
+      </nav>
+      <div class="header-actions">
+        <details class="lang-switcher">
+          <summary aria-label="Сменить язык">
+            <svg class="lang-icon" viewBox="0 0 16 16" width="15" height="15" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.35">
+              <circle cx="8" cy="8" r="6.25"></circle>
+              <path d="M1.9 8h12.2M8 1.75c1.75 1.85 2.65 4 2.65 6.25S9.75 12.4 8 14.25M8 1.75C6.25 3.6 5.35 5.75 5.35 8s.9 4.4 2.65 6.25"></path>
+            </svg>
+            <span class="lang-label-full">Русский</span>
+            <span class="lang-label-short" aria-hidden="true">RU</span>
+            <span class="lang-caret" aria-hidden="true"></span>
+          </summary>
+          <ul class="lang-menu" aria-label="Выбор языка">
+            <li><a href="../" lang="zh-CN" hreflang="zh-CN" data-lang="zh-CN">简体中文</a></li>
+            <li><a href="../en/" lang="en" hreflang="en" data-lang="en">English</a></li>
+            <li><a href="./" lang="ru" hreflang="ru" data-lang="ru" aria-current="true">Русский</a></li>
+            <li><a href="../zh-TW/" lang="zh-TW" hreflang="zh-TW" data-lang="zh-TW">繁體中文</a></li>
+            <li><a href="../ja/" lang="ja" hreflang="ja" data-lang="ja">日本語</a></li>
+          </ul>
+        </details>
+        <a class="repo-link" href="https://github.com/Ohmdazz1e/WT_Synth" aria-label="Репозиторий на GitHub">GitHub</a>
+      </div>
+    </div>
+  </header>
+
+  <main id="main">
+    <section class="hero" aria-labelledby="hero-title">
+      <div class="wrap hero-inner">
+        <div class="hero-copy">
+          <p class="eyebrow"><span class="eyebrow-line" aria-hidden="true"></span> WAR THUNDER OFFLINE</p>
+          <h1 id="hero-title">Используйте локальные файлы для <em>сборки WOP Offline</em></h1>
+          <p class="hero-description">WtSynth — инструмент для Windows. Он объединяет установленный клиент War Thunder с пакетами <code>.wtpack</code> для сборки, проверки и восстановления офлайн-версии.</p>
+          <div class="hero-actions">
+            <a class="button primary" href="https://github.com/Ohmdazz1e/WT_Synth/releases/latest">Скачать WtSynth</a>
+            <a class="button secondary" href="./guide.html">Открыть руководство</a>
+          </div>
+          <ul class="hero-meta" aria-label="Требования к системе и встроенный рецепт">
+            <li>Windows x64</li><li>.NET 8</li><li>Встроенный рецепт WOP 0.9.5</li>
+          </ul>
+        </div>
+
+        <div class="plan-card" id="plan-card" data-mode="smaller">
+          <div class="plan-heading">
+            <p>Пробный расчёт</p><span>Режим сборки</span>
+          </div>
+          <div class="plan-content">
+            <div class="mode-picker" role="group" aria-label="Переключить стратегию повторного использования">
+              <button type="button" data-mode="smaller" data-description="Сначала использует все совпадающие локальные файлы, а недостающие извлекает из патч-пакета." aria-pressed="true">Меньше объём</button>
+              <button type="button" data-mode="compat" data-description="Повторно использует совпадающие 3D-модели и текстуры, остальные файлы извлекает из пакета." aria-pressed="false">Совместимость</button>
+              <button type="button" data-mode="absolute" data-description="При наличии полного автономного пакета все нужные файлы извлекаются прямо из него." aria-pressed="false">Автономный</button>
+            </div>
+            <div class="inputs" aria-hidden="true">
+              <div class="input local-input">
+                <span class="file-icon drive-icon"></span>
+                <div><strong>Локальный клиент</strong><small>Steam / Gaijin</small></div>
+              </div>
+              <div class="input pack-input">
+                <span class="file-icon pack-icon"></span>
+                <div><strong>Патч-пакет</strong><small>.wtpack</small></div>
+              </div>
+            </div>
+            <div class="flow" aria-hidden="true"><span></span></div>
+            <div class="plan-output">
+              <span class="folder-icon" aria-hidden="true"></span>
+              <div><strong>Установка WOP</strong><small>Целевая папка</small></div>
+            </div>
+            <p class="mode-description" id="mode-description" aria-live="polite">Сначала использует все совпадающие локальные файлы, а недостающие извлекает из патч-пакета.</p>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section class="section features" id="features" aria-labelledby="features-title">
+      <div class="wrap">
+        <p class="eyebrow">ФУНКЦИИ</p>
+        <h2 id="features-title">Установка, проверка и смена версий</h2>
+        <div class="feature-grid">
+          <article class="feature">
+            <span class="feature-icon reuse-icon" aria-hidden="true"></span>
+            <h3>Несколько источников</h3>
+            <p>Ищет совпадающие файлы в одном или нескольких локальных клиентах. На одном томе NTFS создаёт жёсткие ссылки, между томами — копирует.</p>
+          </article>
+          <article class="feature">
+            <span class="feature-icon verify-icon" aria-hidden="true"></span>
+            <h3>Проверка и починка</h3>
+            <p>Быстрая выборочная или полная проверка SHA-256 находит пропавшие и повреждённые файлы для точечного восстановления.</p>
+          </article>
+          <article class="feature">
+            <span class="feature-icon delta-icon" aria-hidden="true"></span>
+            <h3>Обновление и откат</h3>
+            <p>Создание и применение двусторонних дифференциальных патчей на месте или в новую папку с резервным копированием и переносом сохранений.</p>
+          </article>
+        </div>
+      </div>
+    </section>
+
+    <section class="section faq" id="faq" aria-labelledby="faq-title">
+      <div class="wrap faq-grid">
+        <div><p class="eyebrow">ПЕРЕД НАЧАЛОМ</p><h2 id="faq-title">Частые вопросы</h2></div>
+        <div class="questions">
+          <details><summary>Входят ли игровые файлы в загрузку WtSynth?</summary><p>В GitHub Releases публикуются только GUI и CLI утилиты WtSynth. Пакет <code>.wtpack</code> для WOP нужно подготовить отдельно. Обычным пакетам также нужен локальный клиент War Thunder, а полные автономные пакеты работают самостоятельно.</p></details>
+          <details><summary>Нужно ли заранее объединять многотомные пакеты?</summary><p>Нет. Откройте <code>.wtpack.001</code> напрямую. Достаточно положить все тома одного набора в одну папку — WtSynth читает нужные части автоматически.</p></details>
+          <details><summary>Windows сообщает об отсутствии среды выполнения при запуске?</summary><p>Установите <a href="https://dotnet.microsoft.com/ru-ru/download/dotnet/8.0">.NET 8 Desktop Runtime (Windows x64)</a> от Microsoft и снова откройте <code>WtSynth.exe</code>.</p></details>
+          <details><summary>Можно ли собрать собственный патч-пакет?</summary><p>Да. Откройте вкладку сборки пакетов (<code>制作补丁包</code>) в графическом интерфейсе или используйте команды CLI <code>pack</code> и <code>diff-pack</code>, выбрав минимальный размер, совместимость или полную автономность.</p></details>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="site-footer">
+    <div class="wrap footer-inner">
+      <a class="brand" href="./" aria-label="Главная страница WtSynth"><span class="mark" aria-hidden="true"></span>WtSynth</a>
+      <p>Инструмент с открытым исходным кодом для WOP</p>
+      <div class="footer-links">
+        <a href="./guide.html">Руководство</a>
+        <a href="https://github.com/Ohmdazz1e/WT_Synth/releases">Релизы</a>
+        <a href="https://github.com/Ohmdazz1e/WT_Synth/issues">Сообщить об ошибке</a>
+        <a href="https://github.com/Ohmdazz1e/WT_Synth/blob/main/LICENSE">Лицензия MIT</a>
+      </div>
+    </div>
+  </footer>
+</body>
+</html>

@@ -1,0 +1,151 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="WtSynth is a Windows utility for War Thunder Offline (WOP). Reuse local game files to synthesize, verify, repair, or migrate WOP installations.">
+  <meta name="theme-color" content="#0d1413">
+  <title>WtSynth · War Thunder Offline Synthesizer &amp; Verifier</title>
+  <link rel="canonical" href="https://ohmdazz1e.github.io/WT_Synth/en/">
+  <link rel="alternate" hreflang="zh-CN" href="https://ohmdazz1e.github.io/WT_Synth/">
+  <link rel="alternate" hreflang="en" href="https://ohmdazz1e.github.io/WT_Synth/en/">
+  <link rel="alternate" hreflang="ru" href="https://ohmdazz1e.github.io/WT_Synth/ru/">
+  <link rel="alternate" hreflang="zh-TW" href="https://ohmdazz1e.github.io/WT_Synth/zh-TW/">
+  <link rel="alternate" hreflang="ja" href="https://ohmdazz1e.github.io/WT_Synth/ja/">
+  <link rel="alternate" hreflang="x-default" href="https://ohmdazz1e.github.io/WT_Synth/">
+  <link rel="icon" href="../icon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="../styles.css?v=3">
+  <script src="../site.js?v=3" defer></script>
+</head>
+<body>
+  <a class="skip-link" href="#main">Skip to content</a>
+  <header class="site-header">
+    <div class="wrap header-inner">
+      <a class="brand" href="./" aria-label="WtSynth home"><span class="mark" aria-hidden="true"></span>WtSynth</a>
+      <nav aria-label="Primary navigation">
+        <a href="#features">Features</a>
+        <a href="./guide.html">Guide</a>
+        <a href="#faq">FAQ</a>
+      </nav>
+      <div class="header-actions">
+        <details class="lang-switcher">
+          <summary aria-label="Change language">
+            <svg class="lang-icon" viewBox="0 0 16 16" width="15" height="15" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.35">
+              <circle cx="8" cy="8" r="6.25"></circle>
+              <path d="M1.9 8h12.2M8 1.75c1.75 1.85 2.65 4 2.65 6.25S9.75 12.4 8 14.25M8 1.75C6.25 3.6 5.35 5.75 5.35 8s.9 4.4 2.65 6.25"></path>
+            </svg>
+            <span class="lang-label-full">English</span>
+            <span class="lang-label-short" aria-hidden="true">EN</span>
+            <span class="lang-caret" aria-hidden="true"></span>
+          </summary>
+          <ul class="lang-menu" aria-label="Select language">
+            <li><a href="../" lang="zh-CN" hreflang="zh-CN" data-lang="zh-CN">简体中文</a></li>
+            <li><a href="./" lang="en" hreflang="en" data-lang="en" aria-current="true">English</a></li>
+            <li><a href="../ru/" lang="ru" hreflang="ru" data-lang="ru">Русский</a></li>
+            <li><a href="../zh-TW/" lang="zh-TW" hreflang="zh-TW" data-lang="zh-TW">繁體中文</a></li>
+            <li><a href="../ja/" lang="ja" hreflang="ja" data-lang="ja">日本語</a></li>
+          </ul>
+        </details>
+        <a class="repo-link" href="https://github.com/Ohmdazz1e/WT_Synth" aria-label="GitHub repository">GitHub</a>
+      </div>
+    </div>
+  </header>
+
+  <main id="main">
+    <section class="hero" aria-labelledby="hero-title">
+      <div class="wrap hero-inner">
+        <div class="hero-copy">
+          <p class="eyebrow"><span class="eyebrow-line" aria-hidden="true"></span> WAR THUNDER OFFLINE</p>
+          <h1 id="hero-title">Reuse local game files to <em>build WOP offline</em></h1>
+          <p class="hero-description">WtSynth is a Windows tool that combines your local War Thunder client with <code>.wtpack</code> patches to synthesize, verify, and repair War Thunder Offline.</p>
+          <div class="hero-actions">
+            <a class="button primary" href="https://github.com/Ohmdazz1e/WT_Synth/releases/latest">Download WtSynth</a>
+            <a class="button secondary" href="./guide.html">Read the guide</a>
+          </div>
+          <ul class="hero-meta" aria-label="System requirements and built-in recipe">
+            <li>Windows x64</li><li>.NET 8</li><li>Built-in WOP 0.9.5 recipe</li>
+          </ul>
+        </div>
+
+        <div class="plan-card" id="plan-card" data-mode="smaller">
+          <div class="plan-heading">
+            <p>Synthesis Dry Run</p><span>Strategy Preview</span>
+          </div>
+          <div class="plan-content">
+            <div class="mode-picker" role="group" aria-label="Switch reuse strategy preview">
+              <button type="button" data-mode="smaller" data-description="Reuses all matching local files first, extracting only the remaining files from the patch pack." aria-pressed="true">Smaller size</button>
+              <button type="button" data-mode="compat" data-description="Reuses matching 3D models and textures while extracting other files from the patch pack." aria-pressed="false">Better compat</button>
+              <button type="button" data-mode="absolute" data-description="With a full standalone pack, all required files are extracted directly from the patch pack." aria-pressed="false">Standalone</button>
+            </div>
+            <div class="inputs" aria-hidden="true">
+              <div class="input local-input">
+                <span class="file-icon drive-icon"></span>
+                <div><strong>Local Install</strong><small>Steam / Gaijin</small></div>
+              </div>
+              <div class="input pack-input">
+                <span class="file-icon pack-icon"></span>
+                <div><strong>Patch Pack</strong><small>.wtpack</small></div>
+              </div>
+            </div>
+            <div class="flow" aria-hidden="true"><span></span></div>
+            <div class="plan-output">
+              <span class="folder-icon" aria-hidden="true"></span>
+              <div><strong>WOP Offline Install</strong><small>Target directory</small></div>
+            </div>
+            <p class="mode-description" id="mode-description" aria-live="polite">Reuses all matching local files first, extracting only the remaining files from the patch pack.</p>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section class="section features" id="features" aria-labelledby="features-title">
+      <div class="wrap">
+        <p class="eyebrow">FEATURES</p>
+        <h2 id="features-title">Install, verify, and migrate versions</h2>
+        <div class="feature-grid">
+          <article class="feature">
+            <span class="feature-icon reuse-icon" aria-hidden="true"></span>
+            <h3>Multi-source reuse</h3>
+            <p>Scans one or more local game installs for matching files. Uses NTFS hardlinks on the same volume and copies across volumes.</p>
+          </article>
+          <article class="feature">
+            <span class="feature-icon verify-icon" aria-hidden="true"></span>
+            <h3>Verify &amp; repair</h3>
+            <p>Run quick sampling checks or full SHA-256 verification to pinpoint missing or corrupted files and repair only what is broken.</p>
+          </article>
+          <article class="feature">
+            <span class="feature-icon delta-icon" aria-hidden="true"></span>
+            <h3>Version migration</h3>
+            <p>Build and apply bidirectional differential patches in place or into a new folder, with save backup and inheritance options.</p>
+          </article>
+        </div>
+      </div>
+    </section>
+
+    <section class="section faq" id="faq" aria-labelledby="faq-title">
+      <div class="wrap faq-grid">
+        <div><p class="eyebrow">BEFORE YOU START</p><h2 id="faq-title">Frequently asked questions</h2></div>
+        <div class="questions">
+          <details><summary>Does downloading WtSynth include game files?</summary><p>GitHub Releases provides only the WtSynth GUI and CLI tools. You need a separate <code>.wtpack</code> patch pack for WOP. Standard packs also require a local War Thunder install as donor files, while full standalone packs work on their own.</p></details>
+          <details><summary>Do I need to merge split volumes first?</summary><p>No. Open <code>.wtpack.001</code> directly. Keep all parts of the same split archive in one folder and WtSynth reads each volume on demand.</p></details>
+          <details><summary>Windows says a runtime is missing when launching WtSynth?</summary><p>Install Microsoft's <a href="https://dotnet.microsoft.com/en-us/download/dotnet/8.0">.NET 8 Desktop Runtime (Windows x64)</a>, then launch <code>WtSynth.exe</code> again.</p></details>
+          <details><summary>Can I create my own patch packs?</summary><p>Yes. Open the Pack Builder tab (<code>制作补丁包</code>) in the GUI, or use the CLI <code>pack</code> and <code>diff-pack</code> commands. Choose between smaller size, better compatibility, or full standalone output.</p></details>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="site-footer">
+    <div class="wrap footer-inner">
+      <a class="brand" href="./" aria-label="WtSynth home"><span class="mark" aria-hidden="true"></span>WtSynth</a>
+      <p>Open-source utility for WOP</p>
+      <div class="footer-links">
+        <a href="./guide.html">Guide</a>
+        <a href="https://github.com/Ohmdazz1e/WT_Synth/releases">Releases</a>
+        <a href="https://github.com/Ohmdazz1e/WT_Synth/issues">Issues</a>
+        <a href="https://github.com/Ohmdazz1e/WT_Synth/blob/main/LICENSE">MIT License</a>
+      </div>
+    </div>
+  </footer>
+</body>
+</html>

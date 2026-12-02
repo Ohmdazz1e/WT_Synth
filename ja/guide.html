@@ -1,0 +1,187 @@
+<!doctype html>
+<html lang="ja">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="WtSynth の詳細ガイド。WOP の新規合成、検証・修復、バージョン移行、セーブ管理、PowerShell コマンド例を解説します。">
+  <meta name="theme-color" content="#0d1413">
+  <title>使い方ガイド · WtSynth</title>
+  <link rel="canonical" href="https://ohmdazz1e.github.io/WT_Synth/ja/guide.html">
+  <link rel="alternate" hreflang="zh-CN" href="https://ohmdazz1e.github.io/WT_Synth/guide.html">
+  <link rel="alternate" hreflang="en" href="https://ohmdazz1e.github.io/WT_Synth/en/guide.html">
+  <link rel="alternate" hreflang="ru" href="https://ohmdazz1e.github.io/WT_Synth/ru/guide.html">
+  <link rel="alternate" hreflang="zh-TW" href="https://ohmdazz1e.github.io/WT_Synth/zh-TW/guide.html">
+  <link rel="alternate" hreflang="ja" href="https://ohmdazz1e.github.io/WT_Synth/ja/guide.html">
+  <link rel="alternate" hreflang="x-default" href="https://ohmdazz1e.github.io/WT_Synth/guide.html">
+  <link rel="icon" href="../icon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="../styles.css?v=3">
+  <script src="../site.js?v=3" defer></script>
+</head>
+<body>
+  <a class="skip-link" href="#main">本文へスキップ</a>
+  <header class="site-header">
+    <div class="wrap header-inner">
+      <a class="brand" href="./" aria-label="WtSynth ホーム"><span class="mark" aria-hidden="true"></span>WtSynth</a>
+      <nav aria-label="サイトナビゲーション">
+        <a href="./#features">機能</a>
+        <a href="./guide.html" aria-current="page">使い方ガイド</a>
+        <a href="./#faq">よくある質問</a>
+      </nav>
+      <div class="header-actions">
+        <details class="lang-switcher">
+          <summary aria-label="言語を切り替え">
+            <svg class="lang-icon" viewBox="0 0 16 16" width="15" height="15" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.35">
+              <circle cx="8" cy="8" r="6.25"></circle>
+              <path d="M1.9 8h12.2M8 1.75c1.75 1.85 2.65 4 2.65 6.25S9.75 12.4 8 14.25M8 1.75C6.25 3.6 5.35 5.75 5.35 8s.9 4.4 2.65 6.25"></path>
+            </svg>
+            <span class="lang-label-full">日本語</span>
+            <span class="lang-label-short" aria-hidden="true">日本語</span>
+            <span class="lang-caret" aria-hidden="true"></span>
+          </summary>
+          <ul class="lang-menu" aria-label="言語を選択">
+            <li><a href="../guide.html" lang="zh-CN" hreflang="zh-CN" data-lang="zh-CN">简体中文</a></li>
+            <li><a href="../en/guide.html" lang="en" hreflang="en" data-lang="en">English</a></li>
+            <li><a href="../ru/guide.html" lang="ru" hreflang="ru" data-lang="ru">Русский</a></li>
+            <li><a href="../zh-TW/guide.html" lang="zh-TW" hreflang="zh-TW" data-lang="zh-TW">繁體中文</a></li>
+            <li><a href="./guide.html" lang="ja" hreflang="ja" data-lang="ja" aria-current="true">日本語</a></li>
+          </ul>
+        </details>
+        <a class="repo-link" href="https://github.com/Ohmdazz1e/WT_Synth" aria-label="GitHub リポジトリ">GitHub</a>
+      </div>
+    </div>
+  </header>
+
+  <main id="main">
+    <div class="guide-header">
+      <div class="wrap guide-heading">
+        <div>
+          <h1>WtSynth 使い方ガイド</h1>
+          <p>Windows で WOP を新規構築する手順から、導入済みオフライン環境の保守まで。</p>
+        </div>
+        <a class="button primary" href="https://github.com/Ohmdazz1e/WT_Synth/releases/latest">WtSynth をダウンロード</a>
+      </div>
+    </div>
+
+    <div class="wrap guide-layout">
+      <nav class="guide-nav" aria-label="ページ目次">
+        <p>ページ目次</p>
+        <ul>
+          <li><a href="#prepare">事前準備</a></li>
+          <li><a href="#synthesize">新規合成</a></li>
+          <li><a href="#strategies">再利用方式と空き容量</a></li>
+          <li><a href="#verify">検証と的確な修復</a></li>
+          <li><a href="#migrate">アップグレード・ダウングレードとセーブ</a></li>
+          <li><a href="#troubleshoot">トラブルシューティング</a></li>
+          <li><a href="#cli">PowerShell 使用例</a></li>
+        </ul>
+      </nav>
+
+      <div class="guide-body">
+        <p class="guide-note gui-notice"><strong>UI 言語について：</strong>現在 <code>WtSynth.exe</code> のデスクトップ画面は簡体字中国語表示です。本ガイドでは対応する画面上の表記を括弧内に併記しています。</p>
+        <section id="prepare" aria-labelledby="prepare-title">
+          <h2 id="prepare-title">事前準備</h2>
+          <ul class="guide-list">
+            <li><strong>ツールとランタイム。</strong> GitHub Releases から <code>WtSynth.exe</code> をダウンロードします。ランタイム不足が表示される場合は <a href="https://dotnet.microsoft.com/ja-jp/download/dotnet/8.0">.NET 8 デスクトップ ランタイム（x64）</a> を導入してください。</li>
+            <li><strong>対象バージョンのパッチパック。</strong> GitHub Releases ではツール本体のみ配布しています。WOP 0.9.5 用などの <code>.wtpack</code> を別途用意してください。分割パックの <code>.001</code>、<code>.002</code> 等はファイル名を変えず同一フォルダに配置します。</li>
+            <li><strong>素材フォルダと出力先。</strong> 通常パックでは Steam 版または Gaijin 版の War Thunder クライアントが必要です。<code>D:\Games\WOP_0.9.5</code> のような空の出力先フォルダを用意してください。必須ファイルをすべて含む完全独立パックを使う場合は、ローカル素材を省略できます。</li>
+          </ul>
+        </section>
+
+        <section id="synthesize" aria-labelledby="synthesize-title">
+          <h2 id="synthesize-title">新規合成</h2>
+          <ol class="steps">
+            <li><h3>ローカル素材を選択</h3><p><code>WtSynth.exe</code> の合成インストールタブ（<code>合成安装</code>）を開きます。ローカル素材（<code>本地素材</code>）で自動検出（<code>自动探测</code>）を押し、見つからない場合はフォルダ追加（<code>添加目录...</code>）からオンライン版のルートフォルダを指定します。複数クライアントの追加も可能です。</p></li>
+            <li><h3>パックを読み込み対象バージョンを確認</h3><p>パック／分割参照（<code>浏览包/分卷...</code>）から単一の <code>.wtpack</code> または先頭巻 <code>.wtpack.001</code> を選びます。パスワード付きの場合は入力して検証／読み込み（<code>验证 / 载入</code>）をクリックし、対象バージョン（<code>目标版本</code>）と出力フォルダ（<code>目标目录</code>）を確認します。</p></li>
+            <li><h3>セーブとオプション項目を選択</h3><p>初回構築時はセーブ（<code>存档</code>）を既定のままにするか、初期空セーブ／全解放テンプレートを選べます。既存セーブを引き継ぐ場合は引き継ぎを選び、必要に応じて旧 WOP ルートまたは <code>Save</code> フォルダを指定します。歩兵パックが必要で素材やパックに含まれている場合はオプション歩兵パックを含める（<code>包含可选步兵包</code>）にチェックを入れます。</p></li>
+            <li><h3>プレビュー確認後に書き込み</h3><p>プラン確認（<code>预演方案</code>）をクリックし、不足ファイル、ハードリンク数・コピー数、必要空き容量を確認します。問題なければ合成開始（<code>开始合成</code>）を実行し、完了後に出力先から <code>WarThunderOffline.exe</code> を起動します。</p></li>
+          </ol>
+        </section>
+
+        <section id="strategies" aria-labelledby="strategies-title">
+          <h2 id="strategies-title">再利用方式と空き容量</h2>
+          <dl class="guide-options">
+            <div><dt>最小サイズ</dt><dd>画面表記は <code>最小体积 · 复用所有相同文件</code>。一致するローカルファイルをすべて優先再利用します。対応するオンライン版がある場合はまずこの方式でプレビューを試してください。</dd></div>
+            <div><dt>互換性優先</dt><dd>画面表記は <code>兼容优先 · 仅复用 3D 模型与贴图</code>。一致する 3D モデルとテクスチャを再利用し、その他はパックから優先展開します（効果はパック内容に依存します）。</dd></div>
+            <div><dt>完全独立</dt><dd>画面表記は <code>独立释放 · 仅使用补丁包</code>。完全独立パック向けで、必須ファイルをすべてパック内から直接展開し、ローカル環境に依存しません。</dd></div>
+          </dl>
+          <p class="guide-note">素材と出力先が同一の NTFS ボリュームにある場合、条件を満たすファイルはハードリンクで追加容量なしに再利用されます。別ドライブ間ではコピーになります。独立したコピーを作りたい場合は詳細オプション（<code>高级选项</code>）で強制コピー（<code>强制复制</code>）を有効にし、再度プレビューで空き容量を確認してください。</p>
+        </section>
+
+        <section id="verify" aria-labelledby="verify-title">
+          <h2 id="verify-title">検証と的確な修復</h2>
+          <ol class="steps">
+            <li><h3>正しい検証基準を選択</h3><p>整合性検証タブ（<code>完整性校验</code>）を開き、SHA-256 基準表（<code>SHA-256 基准表</code>）から導入済みバージョンのレシピを選びます。WOP 0.9.5 は内蔵済みで、他バージョンは外部 SHA／レシピ読込（<code>外部导入 SHA/配方...</code>）からレシピ、レシピ入りパック、または <code>.sha256</code> を読み込めます。検証対象フォルダ（<code>待校验游戏目录</code>）に WOP ルートを指定します。</p></li>
+            <li><h3>検証モードを選択</h3><p>日常チェックには高速サンプリング（<code>快速抽样</code>）が便利です（存在・サイズ・抽出ハッシュを確認）。クラッシュ時や破損が疑われる場合は完全 SHA-256（<code>完整 SHA-256</code>）に切り替えて検証開始（<code>开始校验</code>）を実行します。通常はセーブと設定の厳格検証（<code>严格校验存档与配置</code>）のチェックを外したままにします。</p></li>
+            <li><h3>異常ファイルを修復して再検証</h3><p>合成インストールタブ（<code>合成安装</code>）で不足ファイルを補える素材とパッチを設定し、検証タブに戻って異常ファイル修復（<code>修复异常文件</code>）をクリックします。合成タブのソースと方式で異常項目が修復されます。完了後、同じレシピで再検証してください。</p></li>
+          </ol>
+        </section>
+
+        <section id="migrate" aria-labelledby="migrate-title">
+          <h2 id="migrate-title">アップグレード・ダウングレードとセーブ</h2>
+          <ol class="steps">
+            <li><h3>現在の環境と差分パックを指定</h3><p>ゲームとオフラインランチャーを終了します。左メニューのバージョン移行タブ（<code>版本迁移</code>）を開き、現在の WOP フォルダとアップグレード／ダウングレードパックを選び（暗号化パックは検証／読み込み <code>验证 / 载入</code> を実行）、表示される移行元・移行先バージョンを確認します。</p></li>
+            <li><h3>出力方式と引き継ぎ内容を設定</h3><p>新旧バージョンを共存させる場合は別フォルダへ出力（<code>输出到新目录</code>）を選びます。既存環境を直接更新する場合はその場移行（<code>原地迁移（保留 Save / Mod）</code>）を選び、セーブ引き継ぎ設定で更新前の <code>Save</code> 自動バックアップを有効にしてください。詳細オプション（<code>高级选项</code>）で復元ポイント、アカウント選択、<code>Mod/</code>、<code>client/config.blk</code> の引き継ぎも確認します。</p></li>
+            <li><h3>移行プランを確認して実行</h3><p>移行プレビュー（<code>预演更迭</code>）をクリックして保持・書き込み・削除対象や欠損の有無を確認します。問題なければ移行開始（<code>开始迁移</code>）を実行し、完了後は移行先バージョンのレシピで検証してから起動してください。</p></li>
+          </ol>
+        </section>
+
+        <section id="troubleshoot" aria-labelledby="troubleshoot-title">
+          <h2 id="troubleshoot-title">トラブルシューティング</h2>
+          <div class="questions guide-questions">
+            <details><summary>プレビューで必須ファイルの不足が表示される</summary><p>対象レシピ、パッチパックのバージョン、選択した素材クライアントのバージョンが合っているか確認してください。互換性のあるオンライン版や素材フォルダを追加して再プレビューし、それでも不足する場合は不足パスとバージョンをパック配布者へ報告してください。</p></details>
+            <details><summary>分割パックが開けない、または破損エラーが出る</summary><p>先頭巻（<code>.001</code>）を選択しているか、全パートが連番・同一命名で同じフォルダに揃っているか確認してください。配布元の SHA-256 リストがある場合は各巻を照合し、不一致の巻を再ダウンロードします。暗号化パックではパスワードも再確認してください。</p></details>
+            <details><summary>空き容量不足またはハードリンク作成エラーが出る</summary><p>出力先ドライブの空き容量を確認してください。ハードリンクを使うには素材と出力先が同一 NTFS ボリュームにあり、詳細オプション（<code>高级选项</code>）の強制コピー（<code>强制复制</code>）がオフである必要があります。別ボリュームへ出力する場合は、プレビューのコピー・展開合計サイズ分の空き容量を確保してください。</p></details>
+            <details><summary>修復や移行時にファイル使用中エラーが出る</summary><p>ゲーム本体、WOP ランチャー、関連バックグラウンドプロセスを完全に終了してから再プレビューしてください。解決しない場合は、エラー表示のファイルパスとプロセス名を控えて占有元を確認します。</p></details>
+          </div>
+        </section>
+
+        <section id="cli" aria-labelledby="cli-title">
+          <h2 id="cli-title">PowerShell 使用例</h2>
+          <p>Releases から <code>wt-synth.exe</code> をダウンロードし、配置先フォルダで PowerShell を開きます。実行前に素材・パッチ・出力先パスを自分の環境に合わせて書き換えてください。分割パックでは先頭巻のパスを指定します。</p>
+          <div class="code-card">
+            <div class="code-heading">
+              <h3>合成プレビュー</h3>
+              <button type="button" class="copy-button" data-copy-command="plan-command" data-copied-text="コピーしました。" data-copy-error-text="クリップボードにアクセスできません。テキストを選択してコピーしてください。" hidden>コマンドをコピー</button>
+            </div>
+            <pre><code id="plan-command">.\wt-synth.exe plan `
+  --donor "D:\Games\War Thunder" `
+  --pack ".\WOP_0.9.5_OfflinePatch.wtpack" `
+  --target "D:\Games\WOP_0.9.5"</code></pre>
+            <div class="code-notes">
+              <p>プレビュー結果を確認したら、コマンドの <code>plan</code> を <code>synthesize</code> に変えて実行します。</p>
+              <p class="copy-status" role="status"></p>
+            </div>
+          </div>
+          <div class="code-card">
+            <div class="code-heading">
+              <h3>完全検証</h3>
+              <button type="button" class="copy-button" data-copy-command="verify-command" data-copied-text="コピーしました。" data-copy-error-text="クリップボードにアクセスできません。テキストを選択してコピーしてください。" hidden>コマンドをコピー</button>
+            </div>
+            <pre><code id="verify-command">.\wt-synth.exe verify `
+  --recipe ".\WOP_0.9.5_OfflinePatch.wtpack" `
+  --target "D:\Games\WOP_0.9.5" `
+  --mode full</code></pre>
+            <div class="code-notes">
+              <p>この例ではパック内蔵レシピを使用します。<code>--recipe</code> には同バージョンのレシピファイルや <code>.sha256</code> リストも指定できます。</p>
+              <p class="copy-status" role="status"></p>
+            </div>
+          </div>
+          <p><a href="https://github.com/Ohmdazz1e/WT_Synth#readme">GitHub でパック作成・分割などの CLI コマンド一覧を見る</a></p>
+        </section>
+      </div>
+    </div>
+  </main>
+
+  <footer class="site-footer">
+    <div class="wrap footer-inner">
+      <a class="brand" href="./" aria-label="WtSynth ホーム"><span class="mark" aria-hidden="true"></span>WtSynth</a>
+      <p>WOP 向けオープンソースツール</p>
+      <div class="footer-links">
+        <a href="./">ホームへ戻る</a>
+        <a href="https://github.com/Ohmdazz1e/WT_Synth/releases">リリース</a>
+        <a href="https://github.com/Ohmdazz1e/WT_Synth/issues">不具合報告</a>
+      </div>
+    </div>
+  </footer>
+</body>
+</html>
