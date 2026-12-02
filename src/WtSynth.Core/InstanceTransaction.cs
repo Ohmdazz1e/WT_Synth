@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Text.Json;
 
 namespace WtSynth.Core;
@@ -18,6 +19,10 @@ internal sealed class InstanceTransaction : IDisposable
     private const string JournalName = "journal.json";
     private readonly FileStream _lock;
     private MutationJournal? _journal;
+    private readonly ConcurrentDictionary<string, (string Hash, SystemGuards.FileStamp Stamp)> _writtenHashes =
+        new(InstancePaths.Comparer);
+    private int _ioDegree = 1;
+    internal bool RecordHashes { get; private set; }
     private HashSet<string> _files = new(InstancePaths.Comparer);
     private HashSet<string> _directories = new(InstancePaths.Comparer);
 
@@ -80,15 +85,19 @@ internal sealed class InstanceTransaction : IDisposable
     }
 
     internal async Task PrepareAsync(string operation, IEnumerable<string> paths, IEnumerable<string> directories,
-        ISet<string>? linkCandidates, long writeBytes, CancellationToken ct)
+        ISet<string>? linkCandidates, long writeBytes, CancellationToken ct, int ioDegree = 1, bool recordHashes = false)
     {
         if (HasPending) throw new InvalidOperationException("Recover the interrupted operation first.");
+        _writtenHashes.Clear();
+        _ioDegree = ioDegree;
+        RecordHashes = recordHashes;
         var filePaths = paths.Distinct(InstancePaths.Comparer).ToArray();
         var directoryPaths = new Dictionary<string, bool>(InstancePaths.Comparer);
         void AddDirectories(string relative)
         {
             for (string? part = relative; part != null;)
             {
+                if (directoryPaths.ContainsKey(part)) break;
                 string path = InstancePaths.Resolve(Root, part);
                 if (File.Exists(path)) throw new IOException($"A file blocks the required directory: {path}");
                 directoryPaths.TryAdd(part, Directory.Exists(path));
@@ -120,16 +129,17 @@ internal sealed class InstanceTransaction : IDisposable
         Directory.CreateDirectory(Path.Combine(Active, "work"));
         try
         {
-            var records = new List<MutationFile>(sources.Count);
-            foreach (var source in sources)
+            var records = new MutationFile[sources.Count];
+            await Parallel.ForEachAsync(Enumerable.Range(0, sources.Count), IoOptions(ct), async (index, token) =>
             {
-                ct.ThrowIfCancellationRequested();
+                var source = sources[index];
                 if (source.Info == null)
                 {
-                    records.Add(new MutationFile(source.Relative, null, 0, 0, 0, false));
-                    continue;
+                    records[index] = new MutationFile(source.Relative, null, 0, 0, 0, false);
+                    return;
                 }
 
+                InstancePaths.Resolve(Root, source.Relative);
                 string snapshot = InstancePaths.Resolve(Path.Combine(Active, "before"), source.Relative);
                 Directory.CreateDirectory(Path.GetDirectoryName(snapshot)!);
                 var info = source.Info;
@@ -140,23 +150,24 @@ internal sealed class InstanceTransaction : IDisposable
                 string hash;
                 if (linked)
                 {
-                    hash = await InstancePaths.HashAsync(snapshot, ct);
+                    hash = await InstancePaths.HashAsync(snapshot, token);
                 }
                 else
                 {
                     FileSystemHelper.EnsureSufficientDiskSpace(Root, checked(length + writeBytes), operation);
-                    await using var input = File.OpenRead(source.Path);
-                    await using var output = new FileStream(snapshot, FileMode.CreateNew, FileAccess.Write, FileShare.None);
-                    hash = await InstancePaths.CopyAndHashAsync(input, output, length, ct);
+                    await using var input = InstancePaths.OpenSequentialRead(source.Path);
+                    await using var output = new FileStream(snapshot, FileMode.CreateNew, FileAccess.Write, FileShare.None,
+                        1, FileOptions.Asynchronous);
+                    hash = await InstancePaths.CopyAndHashAsync(input, output, length, token);
                     output.Flush(flushToDisk: true);
                 }
 
-                records.Add(new MutationFile(source.Relative, hash, length, attributes, lastWrite, linked));
-            }
+                records[index] = new MutationFile(source.Relative, hash, length, attributes, lastWrite, linked);
+            });
 
             var now = DateTimeOffset.UtcNow;
             var journal = new MutationJournal($"{now:yyyyMMddHHmmssfffffff}_{Guid.NewGuid():N}", operation, now,
-                records.ToArray(), directoryPaths.Select(pair => new MutationDirectory(pair.Key, pair.Value)).ToArray());
+                records, directoryPaths.Select(pair => new MutationDirectory(pair.Key, pair.Value)).ToArray());
             InstancePaths.WriteJson(Path.Combine(Active, JournalName), journal);
             _journal = journal;
             _files = filePaths.ToHashSet(InstancePaths.Comparer);
@@ -170,6 +181,26 @@ internal sealed class InstanceTransaction : IDisposable
     }
 
     internal string WorkFile() => Path.Combine(Active, "work", Guid.NewGuid().ToString("N"));
+
+    private ParallelOptions IoOptions(CancellationToken ct) =>
+        new() { MaxDegreeOfParallelism = _ioDegree, CancellationToken = ct };
+
+    internal void InstallFile(string staged, string destination, string relative, string? actualHash)
+    {
+        var stamp = RecordHashes && actualHash != null
+            ? SystemGuards.ReadFileStamp(staged, requireSingleLink: true) : null;
+        InstancePaths.Resolve(Root, relative);
+        InstancePaths.Replace(staged, destination);
+        if (stamp is { } verified)
+            _writtenHashes[relative] = (actualHash!, verified);
+        else
+            _writtenHashes.TryRemove(relative, out _);
+    }
+
+    internal void ForgetWrittenHashes(IEnumerable<string> paths)
+    {
+        foreach (string path in paths) _writtenHashes.TryRemove(path, out _);
+    }
 
     internal void CheckPlannedFile(string destination)
     {
@@ -197,20 +228,28 @@ internal sealed class InstanceTransaction : IDisposable
     internal async Task<string?> CommitAsync(bool keep, CancellationToken ct, string? consume = null, bool safety = false)
     {
         var journal = _journal ?? throw new InvalidOperationException("No prepared operation.");
+        string[]? discardedSnapshots = null;
         if (keep)
         {
-            var changed = new List<MutationFile>();
-            foreach (var file in journal.Files)
+            var changed = new MutationFile?[journal.Files.Length];
+            await Parallel.ForEachAsync(Enumerable.Range(0, journal.Files.Length), IoOptions(ct), async (index, token) =>
             {
-                ct.ThrowIfCancellationRequested();
+                var file = journal.Files[index];
                 string target = InstancePaths.Resolve(Root, file.Path);
-                string? hash = File.Exists(target) ? await InstancePaths.HashAsync(target, ct) : null;
+                string? hash = null;
+                if (_writtenHashes.TryGetValue(file.Path, out var written)
+                    && SystemGuards.ReadFileStamp(target, requireSingleLink: true) == written.Stamp)
+                    hash = written.Hash;
+                else if (File.Exists(target))
+                    hash = await InstancePaths.HashAsync(target, token);
                 if (hash != file.BeforeHash || (hash != null && ((int)File.GetAttributes(target) != file.Attributes
                     || File.GetLastWriteTimeUtc(target).Ticks != file.LastWriteTicks)))
-                    changed.Add(file with { AfterHash = hash });
-            }
+                    changed[index] = file with { AfterHash = hash };
+            });
             long nextSequence = checked((History().FirstOrDefault()?.Sequence ?? 0) + 1);
-            journal = journal with { Files = changed.ToArray(), Sequence = nextSequence };
+            discardedSnapshots = journal.Files.Where((file, index) => changed[index] == null && file.BeforeHash != null)
+                .Select(file => file.Path).ToArray();
+            journal = journal with { Files = changed.OfType<MutationFile>().ToArray(), Sequence = nextSequence };
         }
 
         ct.ThrowIfCancellationRequested();
@@ -219,7 +258,7 @@ internal sealed class InstanceTransaction : IDisposable
         if (safety) PrepareStorageDirectory(Safety);
         InstancePaths.WriteJson(Path.Combine(Active, JournalName), journal);
         _journal = null;
-        Finish(journal);
+        Finish(journal, discardedSnapshots);
         if (keep)
         {
             try { Prune(retain: 3); }
@@ -278,7 +317,7 @@ internal sealed class InstanceTransaction : IDisposable
         }
     }
 
-    private void Finish(MutationJournal journal)
+    private void Finish(MutationJournal journal, string[]? discardedSnapshots = null)
     {
         if (journal.Consume != null)
         {
@@ -290,12 +329,41 @@ internal sealed class InstanceTransaction : IDisposable
         {
             string repository = journal.Keep ? Points : Safety;
             PrepareStorageDirectory(repository);
+            if (journal.Keep) RemoveUnreferencedSnapshots(journal, discardedSnapshots);
             InstancePaths.MoveDirectory(Active, Path.Combine(repository, journal.Id));
         }
         else
         {
             Retire(Active);
         }
+    }
+
+    private void RemoveUnreferencedSnapshots(MutationJournal journal, string[]? discardedSnapshots)
+    {
+        string before = Path.Combine(Active, "before");
+        try
+        {
+            InstancePaths.RejectReparsePoint(before);
+            var unused = discardedSnapshots?.Select(path => InstancePaths.Resolve(before, path));
+            if (unused == null)
+            {
+                var referenced = journal.Files.Where(f => f.BeforeHash != null).Select(f => f.Path).ToHashSet(InstancePaths.Comparer);
+                unused = InstancePaths.Tree(before).Where(path => !referenced.Contains(InstancePaths.Relative(before, path)));
+            }
+            foreach (string entry in unused)
+            {
+                try
+                {
+                    if (!File.Exists(entry)) continue;
+                    if (SystemGuards.HasSingleHardLink(entry)) InstancePaths.DeleteFile(entry);
+                    else File.Delete(entry);
+                }
+                catch (IOException) { }
+                catch (UnauthorizedAccessException) { }
+            }
+        }
+        catch (IOException) { }
+        catch (UnauthorizedAccessException) { }
     }
 
     private static void ApplyMetadata(string path, MutationFile file)
@@ -379,6 +447,7 @@ internal sealed class InstanceTransaction : IDisposable
     internal async Task<RollbackPreview> PreviewAsync(string? id, CancellationToken ct)
     {
         var journal = Latest(id);
+        _ioDegree = new StorageTopology().ForPath(Root).SeekPenalty == true ? 1 : 2;
         var conflicts = await GetConflictsAsync(journal, ct);
         return new RollbackPreview(Summarize(journal), conflicts);
     }
@@ -393,15 +462,15 @@ internal sealed class InstanceTransaction : IDisposable
 
     private async Task<string[]> GetConflictsAsync(MutationJournal journal, CancellationToken ct)
     {
-        var conflicts = new List<string>();
-        foreach (var file in journal.Files)
+        var conflicts = new string?[journal.Files.Length];
+        await Parallel.ForEachAsync(Enumerable.Range(0, journal.Files.Length), IoOptions(ct), async (index, token) =>
         {
-            ct.ThrowIfCancellationRequested();
+            var file = journal.Files[index];
             string target = InstancePaths.Resolve(Root, file.Path);
-            string? current = File.Exists(target) ? await InstancePaths.HashAsync(target, ct) : null;
-            if (current != file.AfterHash) conflicts.Add(file.Path);
-        }
-        return conflicts.ToArray();
+            string? current = File.Exists(target) ? await InstancePaths.HashAsync(target, token) : null;
+            if (current != file.AfterHash) conflicts[index] = file.Path;
+        });
+        return conflicts.OfType<string>().ToArray();
     }
 
     internal async Task<RollbackResult> RollbackAsync(string? id, bool acceptConflicts, CancellationToken ct,
@@ -409,38 +478,43 @@ internal sealed class InstanceTransaction : IDisposable
     {
         var journal = Latest(id);
         string point = PointPath(journal.Id);
-        var conflicts = await GetConflictsAsync(journal, ct);
-        if (conflicts.Contains("wtsynth_state.json", InstancePaths.Comparer))
-            throw new InvalidOperationException("The current synthesis receipt does not match the latest restore point.");
-        if (expectedConflicts != null && !new HashSet<string>(expectedConflicts, InstancePaths.Comparer).SetEquals(conflicts))
-            throw new InvalidOperationException("The files changed after the preview. Review the rollback again.");
-        if (conflicts.Length > 0 && !acceptConflicts)
-            throw new InvalidOperationException($"Files changed after the operation. Review the rollback preview first: {string.Join(", ", conflicts.Take(8))}");
-
+        int degree = new StorageTopology().ForPath(Root).SeekPenalty == true ? 1 : 2;
         await PrepareAsync("Rollback", journal.Files.Select(f => f.Path), journal.Directories.Select(d => d.Path),
-            null, journal.Files.Sum(f => f.Size), ct);
+            null, journal.Files.Sum(f => f.Size), ct, degree);
         try
         {
-            var originals = new List<(MutationFile File, string? Staged)>();
-            foreach (var file in journal.Files)
+            var current = _journal!.Files.ToDictionary(f => f.Path, InstancePaths.Comparer);
+            // Prepare captured the current bytes in the safety snapshot that would be kept on conflict.
+            var conflicts = journal.Files.Where(file => current[file.Path].BeforeHash != file.AfterHash)
+                .Select(file => file.Path).ToArray();
+            if (conflicts.Contains("wtsynth_state.json", InstancePaths.Comparer))
+                throw new InvalidOperationException("The current synthesis receipt does not match the latest restore point.");
+            if (expectedConflicts != null && !new HashSet<string>(expectedConflicts, InstancePaths.Comparer).SetEquals(conflicts))
+                throw new InvalidOperationException("The files changed after the preview. Review the rollback again.");
+            if (conflicts.Length > 0 && !acceptConflicts)
+                throw new InvalidOperationException($"Files changed after the operation. Review the rollback preview first: {string.Join(", ", conflicts.Take(8))}");
+
+            var originals = new (MutationFile File, string? Staged)[journal.Files.Length];
+            await Parallel.ForEachAsync(Enumerable.Range(0, journal.Files.Length), IoOptions(ct), async (index, token) =>
             {
-                ct.ThrowIfCancellationRequested();
+                var file = journal.Files[index];
                 if (file.BeforeHash == null)
                 {
-                    originals.Add((file, null));
-                    continue;
+                    originals[index] = (file, null);
+                    return;
                 }
 
                 string staged = WorkFile();
-                await using (var original = File.OpenRead(Snapshot(point, file.Path)))
-                await using (var copy = new FileStream(staged, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+                await using (var original = InstancePaths.OpenSequentialRead(Snapshot(point, file.Path)))
+                await using (var copy = new FileStream(staged, FileMode.CreateNew, FileAccess.Write, FileShare.None,
+                    1, FileOptions.Asynchronous))
                 {
-                    string hash = await InstancePaths.CopyAndHashAsync(original, copy, file.Size, ct);
+                    string hash = await InstancePaths.CopyAndHashAsync(original, copy, file.Size, token);
                     if (hash != file.BeforeHash) throw new InvalidDataException($"Damaged restore point file: {file.Path}");
                     copy.Flush(flushToDisk: true);
                 }
-                originals.Add((file, staged));
-            }
+                originals[index] = (file, staged);
+            });
 
             StartWriting();
             foreach (var (file, staged) in originals)

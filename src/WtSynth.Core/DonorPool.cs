@@ -20,6 +20,7 @@ public sealed class DonorPool
     private string? _lastCacheFilePath;
     private ConcurrentDictionary<string, CachedFileFingerprint>? _activeCache;
     private int _cacheDirty;
+    private bool _recheckFileMetadata;
 
     public IReadOnlyList<DonorSourceInfo> Sources => _sources;
 
@@ -266,6 +267,7 @@ public sealed class DonorPool
         // Load optional persistent quickHash cache (keyed by fullPath -> {size, mtime, quickHash, sha256})
         var cachedMap = LoadCache(cacheFilePath);
         var updatedCache = new ConcurrentDictionary<string, CachedFileFingerprint>(cachedMap, StringComparer.OrdinalIgnoreCase);
+        int cacheChanged = 0;
 
         var fileList = new List<(string WopRelPath, string FullPath, long Size, long MtimeTicks)>();
         if (isWopRoot)
@@ -283,7 +285,8 @@ public sealed class DonorPool
         long bytesDone = 0;
         string volRoot = Path.GetPathRoot(root) ?? "";
         var records = new DonorFileRecord[total];
-        int degree = maxParallelism > 0 ? maxParallelism : Math.Clamp(Environment.ProcessorCount, 4, 12);
+        int degree = maxParallelism > 0 ? maxParallelism : new StorageTopology().ForPath(root).SeekPenalty == true
+            ? 1 : Math.Clamp(Environment.ProcessorCount, 4, 12);
 
         await Parallel.ForEachAsync(
             Enumerable.Range(0, total),
@@ -308,6 +311,7 @@ public sealed class DonorPool
                         QuickHash = qHash,
                         Sha256 = null
                     };
+                    Interlocked.Exchange(ref cacheChanged, 1);
                 }
 
                 records[idx] = new DonorFileRecord
@@ -366,8 +370,8 @@ public sealed class DonorPool
         {
             _lastCacheFilePath = cacheFilePath;
             _activeCache = updatedCache;
-            PruneStaleCacheEntries(updatedCache);
-            SaveCache(cacheFilePath, updatedCache);
+            if (PruneStaleCacheEntries(updatedCache) || cacheChanged != 0)
+                SaveCache(cacheFilePath, updatedCache);
             Interlocked.Exchange(ref _cacheDirty, 0);
         }
     }
@@ -383,6 +387,22 @@ public sealed class DonorPool
         if (Interlocked.Exchange(ref _cacheDirty, 0) == 0)
             return;
         SaveCache(_lastCacheFilePath, _activeCache);
+    }
+
+    internal string? FindScannedQuickHash(string relative, FileInfo file)
+    {
+        if (!_byWopRelPath.TryGetValue(relative, out var candidates)) return null;
+        return candidates.FirstOrDefault(candidate => candidate.FullPath.Equals(file.FullName, StringComparison.OrdinalIgnoreCase)
+            && candidate.Size == file.Length && candidate.LastWriteUtcTicks == file.LastWriteTimeUtc.Ticks)?.QuickHash;
+    }
+
+    public void RecheckFileMetadataOnMatch() => _recheckFileMetadata = true;
+
+    private bool IsCurrent(DonorFileRecord candidate)
+    {
+        if (!_recheckFileMetadata) return true;
+        var file = new FileInfo(candidate.FullPath);
+        return file.Exists && file.Length == candidate.Size && file.LastWriteTimeUtc.Ticks == candidate.LastWriteUtcTicks;
     }
 
     /// <summary>
@@ -406,7 +426,7 @@ public sealed class DonorPool
 
             foreach (var cand in matched)
             {
-                if (!verifyFullSha256 || VerifyCandidateSha256(cand, entry.Sha256))
+                if (IsCurrent(cand) && (!verifyFullSha256 || VerifyCandidateSha256(cand, entry.Sha256)))
                     return (cand, false);
             }
         }
@@ -421,6 +441,7 @@ public sealed class DonorPool
 
             foreach (var cand in ordered)
             {
+                if (!IsCurrent(cand)) continue;
                 // Always verify full SHA-256 on cross-path content-addressed match when small or requested
                 if (!verifyFullSha256 && cand.Size > 32 * 1024 * 1024)
                     return (cand, true);
@@ -527,9 +548,10 @@ public sealed class DonorPool
         }
     }
 
-    private static void PruneStaleCacheEntries(ConcurrentDictionary<string, CachedFileFingerprint> cache)
+    private static bool PruneStaleCacheEntries(ConcurrentDictionary<string, CachedFileFingerprint> cache)
     {
-        if (cache.Count == 0) return;
+        if (cache.Count == 0) return false;
+        bool changed = false;
 
         // Only prune missing files on currently mounted/ready drives so unplugged external SSD caches are preserved
         var readyRoots = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
@@ -550,11 +572,12 @@ public sealed class DonorPool
                 string? root = Path.GetPathRoot(key);
                 if (!string.IsNullOrEmpty(root) && readyRoots.Contains(root) && !File.Exists(key))
                 {
-                    cache.TryRemove(key, out _);
+                    changed |= cache.TryRemove(key, out _);
                 }
             }
             catch { }
         }
+        return changed;
     }
 
     private static void SaveCache(string path, ConcurrentDictionary<string, CachedFileFingerprint> cache)

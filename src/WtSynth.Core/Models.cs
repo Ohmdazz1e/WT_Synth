@@ -125,8 +125,34 @@ public sealed class PlanItem
     internal string? ProviderIssue { get; set; }
 }
 
+public enum HardlinkFallbackReason { ForceCopy, Standalone, UnsupportedFilesystem, CrossVolume }
+
+public sealed record CopyPlanDiagnostics(IReadOnlyDictionary<HardlinkFallbackReason, long> CopyBytesByReason,
+    long SameDiskCopyBytes, bool? TargetHasSeekPenalty)
+{
+    public IEnumerable<string> FormatHints()
+    {
+        foreach (var (reason, bytes) in CopyBytesByReason)
+        {
+            string label = reason switch
+            {
+                HardlinkFallbackReason.ForceCopy => "已启用强制复制",
+                HardlinkFallbackReason.Standalone => "独立兼容模式",
+                HardlinkFallbackReason.UnsupportedFilesystem => "目标文件系统不支持硬链接",
+                HardlinkFallbackReason.CrossVolume => "来源与目标跨卷",
+                _ => reason.ToString()
+            };
+            yield return $"{label}，预计物理复制 {Hashing.FormatBytes(bytes)}。";
+        }
+        if (SameDiskCopyBytes > 0)
+            yield return $"预计有 {Hashing.FormatBytes(SameDiskCopyBytes)} 在同卷或同一物理盘内复制。";
+    }
+}
+
 public sealed class SynthesisPlan
 {
+    internal bool IsTargetedRepair { get; set; }
+    public CopyPlanDiagnostics? CopyDiagnostics { get; internal set; }
     public string RecipeId { get; set; } = "";
     public string WopVersion { get; set; } = "";
     public string TargetDirectory { get; set; } = "";

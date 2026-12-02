@@ -1,5 +1,6 @@
 using System.Buffers;
 using System.Buffers.Binary;
+using System.Collections.Concurrent;
 using System.Numerics;
 using System.Security.Cryptography;
 using ZstdSharp;
@@ -48,13 +49,35 @@ internal static class WtPackCompression
         catch (UnauthorizedAccessException) { return null; }
     }
 
-    internal static (PackDeltaBase Base, string Path)? FindCommonBase(string targetPath,
-        IEnumerable<IReadOnlyList<DonorSourceInfo>> pools, CancellationToken ct)
+    internal sealed class BaseFingerprints
     {
-        string[] hints = IsPatch(targetPath)
-            ? [targetPath, "client/" + targetPath["client/patch/".Length..]]
-            : [targetPath];
-        foreach (string hint in hints)
+        private readonly ConcurrentDictionary<(string Path, long Size, DateTime Written), Lazy<string>> _sha256 = new();
+
+        internal string Hash(FileStream donor, CancellationToken ct) =>
+            _sha256.GetOrAdd((donor.Name, donor.Length, File.GetLastWriteTimeUtc(donor.SafeFileHandle)),
+                _ => new Lazy<string>(() => WtPackCompression.Hash(donor, ct))).Value;
+    }
+
+    private static string[] BasePaths(string targetPath) => IsPatch(targetPath)
+        ? [targetPath, "client/" + targetPath["client/patch/".Length..]]
+        : [targetPath];
+
+    internal static (PackDeltaBase Base, string Path)? FindRecipeBase(string targetPath, string sourceRoot,
+        IReadOnlyDictionary<string, RecipeFileEntry> sourceFiles)
+    {
+        foreach (string hint in BasePaths(targetPath))
+        {
+            if (!sourceFiles.TryGetValue(hint, out var file) || file.Size < 16 || !IsHash(file.Sha256)) continue;
+            string? path = DonorPath(sourceRoot, hint, wop: true);
+            if (path != null) return (new PackDeltaBase(hint, file.Sha256.ToLowerInvariant(), file.Size), path);
+        }
+        return null;
+    }
+
+    internal static (PackDeltaBase Base, string Path)? FindCommonBase(string targetPath,
+        IEnumerable<IReadOnlyList<DonorSourceInfo>> pools, BaseFingerprints fingerprints, CancellationToken ct)
+    {
+        foreach (string hint in BasePaths(targetPath))
         {
             (PackDeltaBase Base, string Path)? common = null;
             bool allMatch = true;
@@ -70,7 +93,7 @@ internal static class WtPackCompression
                     {
                         using var donor = File.OpenRead(path);
                         if (donor.Length < 16 || (common != null && common.Value.Base.Size != donor.Length)) continue;
-                        string hash = Hash(donor, ct);
+                        string hash = fingerprints.Hash(donor, ct);
                         if (common != null && common.Value.Base.Sha256 != hash) continue;
                         common ??= (new PackDeltaBase(hint, hash, donor.Length), path);
                         matched = true;
@@ -125,7 +148,7 @@ internal static class WtPackCompression
     private static bool Matches(FileStream file, PackDeltaBase required, CancellationToken ct) =>
         file.Length == required.Size && Hash(file, ct).Equals(required.Sha256, StringComparison.OrdinalIgnoreCase);
 
-    internal static PackByteRange[] FindTextures(FileStream file, CancellationToken ct)
+    internal static PackByteRange[] FindTextures(Stream file, CancellationToken ct)
     {
         Span<byte> header = stackalloc byte[12];
         if (file.Length < header.Length) return [];
@@ -163,19 +186,20 @@ internal static class WtPackCompression
         return ranges.ToArray();
     }
 
-    internal static void EncodeTextures(FileStream file, Stream destination, PackByteRange[] ranges, CancellationToken ct)
+    internal static void EncodeTextures(Stream file, Stream destination, PackByteRange[] ranges, CancellationToken ct,
+        IncrementalHash? digest = null, Stream? rawCopy = null)
     {
         using var encoder = new CompressionStream(destination, level: 9, leaveOpen: true);
         encoder.SetParameter(ZSTD_cParameter.ZSTD_c_windowLog, TextureWindowLog);
         file.Position = 0;
-        TransferTextures(file, encoder, file.Length, ranges, restore: false, ct);
+        TransferTextures(file, encoder, file.Length, ranges, restore: false, ct, digest, rawCopy);
     }
 
     private static void TransferTextures(Stream input, Stream output, long size, PackByteRange[] ranges,
-        bool restore, CancellationToken ct)
+        bool restore, CancellationToken ct, IncrementalHash? digest = null, Stream? rawCopy = null)
     {
-        byte[] source = new byte[TileBytes];
-        byte[] shuffled = new byte[TileBytes];
+        byte[] source = ArrayPool<byte>.Shared.Rent(TileBytes);
+        byte[] shuffled = ArrayPool<byte>.Shared.Rent(TileBytes);
         long position = 0;
 
         void Copy(long length, bool texture)
@@ -185,6 +209,7 @@ internal static class WtPackCompression
                 ct.ThrowIfCancellationRequested();
                 int count = (int)Math.Min(length, TileBytes);
                 input.ReadExactly(source.AsSpan(0, count));
+                rawCopy?.Write(source, 0, count);
                 if (texture)
                 {
                     int blocks = count / 16;
@@ -197,30 +222,40 @@ internal static class WtPackCompression
                         else shuffled[column] = source[row];
                     }
                 }
-                output.Write(texture ? shuffled : source, 0, count);
+                byte[] result = texture ? shuffled : source;
+                digest?.AppendData(restore ? result : source, 0, count);
+                output.Write(result, 0, count);
                 length -= count;
             }
         }
 
-        foreach (var range in ranges)
+        try
         {
-            Copy(range.Offset - position, texture: false);
-            Copy(range.Length, texture: true);
-            position = range.Offset + range.Length;
+            foreach (var range in ranges)
+            {
+                Copy(range.Offset - position, texture: false);
+                Copy(range.Length, texture: true);
+                position = range.Offset + range.Length;
+            }
+            Copy(size - position, texture: false);
+            if (input.ReadByte() != -1) throw new InvalidDataException("Unexpected bytes after the texture object.");
         }
-        Copy(size - position, texture: false);
-        if (input.ReadByte() != -1) throw new InvalidDataException("Unexpected bytes after the texture object.");
+        finally
+        {
+            ArrayPool<byte>.Shared.Return(source);
+            ArrayPool<byte>.Shared.Return(shuffled);
+        }
     }
 
-    internal static (byte[] Payload, PackByteRange[] Ranges)? EncodePatch(FileStream target, PackDeltaBase required,
+    internal static (byte[] Payload, PackByteRange[] Ranges)? EncodePatch(Stream target, PackDeltaBase required,
         string path, CancellationToken ct)
     {
         if (target.Length is < 16 or > MaxPatchBytes) return null;
         using var donor = File.OpenRead(path);
-        if (!Matches(donor, required, ct)) return null;
+        if (donor.Length != required.Size) return null;
         byte[] data = new byte[(int)target.Length];
         target.ReadExactly(data);
-        var ranges = SelectRanges(data, donor, ct);
+        var ranges = SelectRanges(data, donor, required, ct);
         if (ranges.Length == 0) return null;
         byte[] prefix = ReadPrefix(donor, ranges, ct);
         using var encoder = new Compressor(9);
@@ -231,8 +266,8 @@ internal static class WtPackCompression
         return (payload, ranges);
     }
 
-    internal static bool EncodeSegments(FileStream target, Stream destination, PackDeltaBase required, string path,
-        long maximumBytes, CancellationToken ct)
+    internal static bool EncodeSegments(Stream target, Stream destination, PackDeltaBase required, string path,
+        long maximumBytes, CancellationToken ct, IncrementalHash? digest = null, Stream? rawCopy = null)
     {
         FileStream? baseFile;
         try { baseFile = File.OpenRead(path); }
@@ -244,7 +279,7 @@ internal static class WtPackCompression
         int capacity = (int)Math.Min(SegmentBytes, target.Length);
         byte[] data = new byte[capacity];
         byte[] frame = new byte[Math.Min(MaxFrameBytes, capacity + MiB)];
-        byte[]? prefix = null;
+        var prefix = new SegmentPrefix(donor);
         Span<byte> header = stackalloc byte[sizeof(int)];
         using var encoder = new Compressor(9);
         encoder.SetParameter(ZSTD_cParameter.ZSTD_c_enableLongDistanceMatching, 1);
@@ -253,10 +288,12 @@ internal static class WtPackCompression
             ct.ThrowIfCancellationRequested();
             int count = (int)Math.Min(data.Length, target.Length - offset);
             target.ReadExactly(data.AsSpan(0, count));
-            prefix = ReadSegmentPrefix(donor, offset, count, prefix);
-            int window = Math.Max(20, BitOperations.Log2((uint)(count + (prefix?.Length ?? 0) - 1)) + 1);
+            digest?.AppendData(data, 0, count);
+            rawCopy?.Write(data, 0, count);
+            var dictionary = prefix.Read(offset, count);
+            int window = Math.Max(20, BitOperations.Log2((uint)(count + (dictionary?.Length ?? 0) - 1)) + 1);
             encoder.SetParameter(ZSTD_cParameter.ZSTD_c_windowLog, window);
-            encoder.RefPrefix(prefix);
+            encoder.RefPrefix(dictionary);
             int length = encoder.Wrap(data.AsSpan(0, count), frame);
             if (length + header.Length > maximumBytes - destination.Length) return false;
             BinaryPrimitives.WriteInt32LittleEndian(header, length);
@@ -267,26 +304,44 @@ internal static class WtPackCompression
         return true;
     }
 
-    private static byte[]? ReadSegmentPrefix(FileStream donor, long offset, int count, byte[]? buffer)
+    private sealed class SegmentPrefix(FileStream donor)
     {
-        long start = Math.Max(0, offset - SegmentHaloBytes);
-        if (start >= donor.Length) return null;
-        long end = offset + count;
-        end += Math.Clamp(donor.Length - end, 0, SegmentHaloBytes);
-        int length = (int)(Math.Min(donor.Length, end) - start);
-        if (buffer?.Length != length) buffer = new byte[length];
-        donor.Position = start;
-        donor.ReadExactly(buffer);
-        return buffer;
+        private readonly long _length = donor.Length;
+        private byte[]? _bytes;
+        private long _start;
+
+        internal byte[]? Read(long offset, int count)
+        {
+            long start = Math.Max(0, offset - SegmentHaloBytes);
+            if (start >= _length) return null;
+            long end = Math.Min(_length, offset + count + SegmentHaloBytes);
+            int length = (int)(end - start);
+            byte[] buffer = _bytes?.Length == length ? _bytes : new byte[length];
+            int reused = 0;
+            if (_bytes != null && start >= _start && start < _start + _bytes.Length)
+            {
+                int from = (int)(start - _start);
+                reused = Math.Min(length, _bytes.Length - from);
+                _bytes.AsSpan(from, reused).CopyTo(buffer);
+            }
+            if (reused < length)
+            {
+                donor.Position = start + reused;
+                donor.ReadExactly(buffer.AsSpan(reused));
+            }
+            _bytes = buffer;
+            _start = start;
+            return buffer;
+        }
     }
 
     private static void DecodeSegments(PackedObjectEntry item, Stream payload, Stream output, FileStream donor,
-        CancellationToken ct)
+        CancellationToken ct, IncrementalHash digest)
     {
         int capacity = (int)Math.Min(SegmentBytes, item.RawSize);
         byte[] data = new byte[capacity];
         byte[] frame = new byte[Math.Min(MaxFrameBytes, capacity + MiB)];
-        byte[]? prefix = null;
+        var prefix = new SegmentPrefix(donor);
         Span<byte> header = stackalloc byte[sizeof(int)];
         using var decoder = new Decompressor();
         decoder.SetParameter(ZSTD_dParameter.ZSTD_d_windowLogMax, SegmentWindowLog);
@@ -299,18 +354,18 @@ internal static class WtPackCompression
             if (length <= 0 || length > count + MiB)
                 throw new InvalidDataException($"Invalid Zstandard segment size in object {item.Sha256}.");
             payload.ReadExactly(frame.AsSpan(0, length));
-            prefix = ReadSegmentPrefix(donor, offset, count, prefix);
-            decoder.RefPrefix(prefix);
+            decoder.RefPrefix(prefix.Read(offset, count));
             if (decoder.Unwrap(frame.AsSpan(0, length), data.AsSpan(0, count)) != count)
                 throw new InvalidDataException($"Invalid decoded segment size in object {item.Sha256}.");
             output.Write(data.AsSpan(0, count));
+            digest.AppendData(data, 0, count);
             offset += count;
         }
         if (payload.ReadByte() != -1)
             throw new InvalidDataException($"Unexpected bytes after the final segment in object {item.Sha256}.");
     }
 
-    private static PackByteRange[] SelectRanges(byte[] target, FileStream donor, CancellationToken ct)
+    private static PackByteRange[] SelectRanges(byte[] target, FileStream donor, PackDeltaBase required, CancellationToken ct)
     {
         var anchors = new Dictionary<UInt128, int>();
         int regions = (target.Length + RegionBytes - 1) / RegionBytes;
@@ -333,14 +388,16 @@ internal static class WtPackCompression
 
         var votes = Enumerable.Range(0, regions).Select(_ => new Dictionary<long, int>()).ToArray();
         byte[] buffer = new byte[4 * MiB + 15];
+        using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
         donor.Position = 0;
-        for (long offset = 0; offset < donor.Length;)
+        int carried = 0;
+        for (long offset = 0; offset < required.Size;)
         {
             ct.ThrowIfCancellationRequested();
-            int count = (int)Math.Min(4 * MiB, donor.Length - offset);
-            int read = (int)Math.Min(buffer.Length, donor.Length - offset);
-            donor.Position = offset;
-            donor.ReadExactly(buffer.AsSpan(0, read));
+            int count = (int)Math.Min(4 * MiB, required.Size - offset);
+            int read = (int)Math.Min(buffer.Length, required.Size - offset);
+            donor.ReadExactly(buffer.AsSpan(carried, read - carried));
+            hash.AppendData(buffer, carried, read - carried);
             var bytes = buffer.AsSpan(0, read);
             for (int i = 0; i < count && i <= read - 16;)
             {
@@ -357,8 +414,12 @@ internal static class WtPackCompression
                 }
                 i += Anchor.Length;
             }
+            carried = read - count;
+            bytes[count..].CopyTo(buffer);
             offset += count;
         }
+        if (donor.ReadByte() != -1 || !Convert.ToHexString(hash.GetHashAndReset()).Equals(required.Sha256, StringComparison.OrdinalIgnoreCase))
+            return [];
 
         var selected = new List<PackByteRange>();
         for (int region = 0; region < regions; region++)
@@ -443,7 +504,8 @@ internal static class WtPackCompression
 
     private static bool IsHash(string? value) => value is { Length: 64 } && value.All(Uri.IsHexDigit);
 
-    internal static void Decode(PackedObjectEntry item, Stream payload, FileStream output, string? basePath, CancellationToken ct)
+    internal static void Decode(PackedObjectEntry item, Stream payload, Stream output, string? basePath, CancellationToken ct,
+        IncrementalHash digest)
     {
         if (item.DeltaBase is { } basis)
         {
@@ -454,7 +516,7 @@ internal static class WtPackCompression
 
             if (item.Codec == ObjectCodec.ZstdSegmentDelta)
             {
-                DecodeSegments(item, payload, output, donor, ct);
+                DecodeSegments(item, payload, output, donor, ct, digest);
                 return;
             }
 
@@ -470,6 +532,7 @@ internal static class WtPackCompression
                 int count = (int)Math.Min(remaining, buffer.Length);
                 decoded.ReadExactly(buffer.AsSpan(0, count));
                 output.Write(buffer, 0, count);
+                digest.AppendData(buffer, 0, count);
                 remaining -= count;
             }
             if (decoded.ReadByte() != -1) throw new InvalidDataException("Unexpected bytes after the patch object.");
@@ -478,7 +541,7 @@ internal static class WtPackCompression
         {
             using var decoded = new DecompressionStream(payload, leaveOpen: true);
             decoded.SetParameter(ZSTD_dParameter.ZSTD_d_windowLogMax, TextureWindowLog);
-            TransferTextures(decoded, output, item.RawSize, item.Ranges!, restore: true, ct);
+            TransferTextures(decoded, output, item.RawSize, item.Ranges!, restore: true, ct, digest);
         }
     }
 }

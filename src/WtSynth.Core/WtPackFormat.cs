@@ -259,6 +259,10 @@ public sealed class WtPackWriter : IDisposable
         public byte[]? PooledBuffer { get; private set; }
         public int PayloadLength { get; init; }
         public bool StreamFromDisk { get; init; }
+        internal PackPayload? StagedPayload { get; init; }
+        internal PackByteRange[]? Ranges { get; init; }
+        internal PackDeltaBase? DeltaBase { get; init; }
+        internal long EstimatedCompressedSize { get; init; }
 
         internal PreparedPackObject(byte[]? pooledBuffer)
         {
@@ -267,6 +271,7 @@ public sealed class WtPackWriter : IDisposable
 
         public void Dispose()
         {
+            StagedPayload?.Dispose();
             var buf = Interlocked.Exchange(ref _disposedBuffer, null);
             if (buf != null)
             {
@@ -293,13 +298,20 @@ public sealed class WtPackWriter : IDisposable
         string sourceFilePath,
         CompressionLevel level = CompressionLevel.Fastest,
         CancellationToken ct = default)
+        => PrepareFileForPack(sha256, sourceFilePath, level, ct, null, null);
+
+    private static PreparedPackObject PrepareFileForPack(string sha256, string sourceFilePath, CompressionLevel level,
+        CancellationToken ct, long? expectedSize, Func<Stream, PreparedPackObject, PreparedPackObject?>? optimize)
     {
         ct.ThrowIfCancellationRequested();
         string normSha = sha256.ToLowerInvariant();
         long rawSize = new FileInfo(sourceFilePath).Length;
+        if (expectedSize >= 0 && rawSize != expectedSize)
+            throw SourceChanged(sourceFilePath);
 
         if (rawSize == 0)
         {
+            VerifySource(normSha, sourceFilePath, SHA256.HashData(ReadOnlySpan<byte>.Empty));
             return new PreparedPackObject(null)
             {
                 Sha256 = normSha,
@@ -312,7 +324,8 @@ public sealed class WtPackWriter : IDisposable
             };
         }
 
-        bool tryCompress = level != CompressionLevel.NoCompression && ShouldTryCompress(sourceFilePath, rawSize);
+        long estimatedSize = rawSize;
+        bool tryCompress = level != CompressionLevel.NoCompression && ShouldTryCompress(sourceFilePath, rawSize, out estimatedSize);
         if (rawSize > InMemoryCompressThresholdBytes)
         {
             return new PreparedPackObject(null)
@@ -322,6 +335,7 @@ public sealed class WtPackWriter : IDisposable
                 RawSize = rawSize,
                 Codec = tryCompress ? ObjectCodec.Brotli : ObjectCodec.Store,
                 CompressionLevel = level,
+                EstimatedCompressedSize = estimatedSize,
                 PayloadLength = 0,
                 StreamFromDisk = true
             };
@@ -342,7 +356,26 @@ public sealed class WtPackWriter : IDisposable
                     if (r <= 0) break;
                     totalRead += r;
                 }
-                rawLen = totalRead;
+                if (totalRead != rawLen || fs.ReadByte() != -1) throw SourceChanged(sourceFilePath);
+            }
+            VerifySource(normSha, sourceFilePath, SHA256.HashData(rawBuf.AsSpan(0, rawLen)));
+
+            PreparedPackObject Select(PreparedPackObject baseline)
+            {
+                if (optimize == null) return baseline;
+                try
+                {
+                    using var input = new MemoryStream(rawBuf, 0, rawLen, writable: false);
+                    var optimized = optimize(input, baseline);
+                    if (optimized == null) return baseline;
+                    baseline.Dispose();
+                    return optimized;
+                }
+                catch
+                {
+                    baseline.Dispose();
+                    throw;
+                }
             }
 
             if (tryCompress && rawLen > 0)
@@ -357,28 +390,19 @@ public sealed class WtPackWriter : IDisposable
                 {
                     int compLen = (int)ms.Length;
                     byte[] compBuf = ArrayPool<byte>.Shared.Rent(compLen);
-                    try
+                    ms.GetBuffer().AsSpan(0, compLen).CopyTo(compBuf);
+                    var prepared = new PreparedPackObject(null)
                     {
-                        ms.Position = 0;
-                        ms.ReadExactly(compBuf, 0, compLen);
-                        var prepared = new PreparedPackObject(null)
-                        {
-                            Sha256 = normSha,
-                            SourceFilePath = sourceFilePath,
-                            RawSize = rawLen,
-                            Codec = ObjectCodec.Brotli,
-                            CompressionLevel = level,
-                            PayloadLength = compLen,
-                            StreamFromDisk = false
-                        };
-                        prepared.AttachPooledBuffer(compBuf);
-                        return prepared;
-                    }
-                    catch
-                    {
-                        ArrayPool<byte>.Shared.Return(compBuf);
-                        throw;
-                    }
+                        Sha256 = normSha,
+                        SourceFilePath = sourceFilePath,
+                        RawSize = rawLen,
+                        Codec = ObjectCodec.Brotli,
+                        CompressionLevel = level,
+                        PayloadLength = compLen,
+                        StreamFromDisk = false
+                    };
+                    prepared.AttachPooledBuffer(compBuf);
+                    return Select(prepared);
                 }
             }
 
@@ -394,7 +418,7 @@ public sealed class WtPackWriter : IDisposable
             };
             storePrepared.AttachPooledBuffer(rawBuf);
             ownershipTransferred = true;
-            return storePrepared;
+            return Select(storePrepared);
         }
         finally
         {
@@ -406,7 +430,9 @@ public sealed class WtPackWriter : IDisposable
     /// <summary>
     /// Writes a pre-compressed / pre-probed object into the archive sequentially.
     /// </summary>
-    public PackedObjectEntry AddPreparedObject(PreparedPackObject prepared)
+    public PackedObjectEntry AddPreparedObject(PreparedPackObject prepared) => AddPreparedObject(prepared, default);
+
+    private PackedObjectEntry AddPreparedObject(PreparedPackObject prepared, CancellationToken ct)
     {
         if (_objects.TryGetValue(prepared.Sha256, out var existing))
             return existing;
@@ -427,7 +453,11 @@ public sealed class WtPackWriter : IDisposable
         }
 
         long compressedSize;
-        if (!prepared.StreamFromDisk && prepared.PooledBuffer != null)
+        if (prepared.StagedPayload is { } staged)
+        {
+            compressedSize = WriteObjectStream(dst => staged.WriteTo(dst, ct));
+        }
+        else if (!prepared.StreamFromDisk && prepared.PooledBuffer != null)
         {
             byte[] payload = prepared.PooledBuffer;
             int payloadLen = prepared.PayloadLength;
@@ -439,7 +469,7 @@ public sealed class WtPackWriter : IDisposable
             {
                 using var br = new BrotliStream(dst, prepared.CompressionLevel, leaveOpen: true);
                 using var src = new FileStream(prepared.SourceFilePath, FileMode.Open, FileAccess.Read, FileShare.Read, 1024 * 1024, FileOptions.SequentialScan);
-                CopyStreamPooled(src, br, 1024 * 1024);
+                CopyVerifiedSource(src, br, prepared, ct);
             });
         }
         else
@@ -447,7 +477,7 @@ public sealed class WtPackWriter : IDisposable
             compressedSize = WriteObjectStream(dst =>
             {
                 using var src = new FileStream(prepared.SourceFilePath, FileMode.Open, FileAccess.Read, FileShare.Read, 1024 * 1024, FileOptions.SequentialScan);
-                CopyStreamPooled(src, dst, 1024 * 1024);
+                CopyVerifiedSource(src, dst, prepared, ct);
             });
         }
 
@@ -457,7 +487,9 @@ public sealed class WtPackWriter : IDisposable
             Offset = offset,
             CompressedSize = compressedSize,
             RawSize = prepared.RawSize,
-            Codec = prepared.Codec
+            Codec = prepared.Codec,
+            Ranges = prepared.Ranges,
+            DeltaBase = prepared.DeltaBase
         };
         _objects[entry.Sha256] = entry;
         return entry;
@@ -479,18 +511,25 @@ public sealed class WtPackWriter : IDisposable
     internal async Task AddFilesParallelAsync(
         IReadOnlyList<(string Sha256, string SourceFilePath, long Size, string SampleRelPath)> items,
         CompressionLevel level, string progressPhase, IProgress<ProgressUpdate>? progress, int maxParallelism,
-        CancellationToken ct, Func<string, (PackDeltaBase Base, string Path)?>? findBase)
+        CancellationToken ct, Func<string, CancellationToken, (PackDeltaBase Base, string Path)?>? findBase)
     {
         if (items.Count == 0) return;
+        if (items.Any(item => item.Size < 0))
+        {
+            // Plain SHA-256 recipes omit sizes. Reserve based on the actual lengths before starting workers.
+            items = items.Select(item => item.Size < 0
+                ? (item.Sha256, item.SourceFilePath, new FileInfo(item.SourceFilePath).Length, item.SampleRelPath)
+                : item).ToArray();
+        }
 
-        int degree = maxParallelism > 0 ? maxParallelism : Math.Clamp(Environment.ProcessorCount, 2, 8);
+        int degree = Math.Min(items.Count, maxParallelism > 0 ? maxParallelism : Math.Clamp(Environment.ProcessorCount, 2, 8));
         long totalRaw = items.Sum(x => x.Size);
         long rawDone = 0;
         int countDone = 0;
 
         // Bound both queued item count and concurrent workers to keep memory footprint well-controlled
-        int channelCapacity = Math.Max(4, degree * 2);
-        var channel = Channel.CreateBounded<(Task<PreparedPackObject> Task, long Size, string SampleRelPath)>(
+        int channelCapacity = (int)Math.Clamp((long)degree * 2, 4, 256);
+        var channel = Channel.CreateBounded<(Task<PreparedPackObject> Task, long Size, string SampleRelPath, int Memory, int Scratch)>(
             new BoundedChannelOptions(channelCapacity)
             {
                 SingleWriter = true,
@@ -499,18 +538,42 @@ public sealed class WtPackWriter : IDisposable
             });
 
         using var workerSlots = new SemaphoreSlim(degree, degree);
-        // Byte budget (256 MB) for in-memory compressed buffers so concurrent medium/large files never spike RAM
-        // Reserve headroom for the serial v3 encoder while workers hold legacy payloads.
-        int budgetUnitsTotal = _formatVersion == 3 ? 128 : 256;
+        const int mebibyte = 1024 * 1024;
+        const int budgetUnitsTotal = 512;
+        const int scratchUnitsTotal = 32; // One unit is 64 MiB. A larger job reserves the full window.
+        const long scratchUnit = 64L * mebibyte;
+        long? free = FileSystemHelper.GetAvailableFreeSpaceBytes(PrimaryOutputPath);
+        long availableScratch = free.HasValue ? Math.Max(0, free.Value - totalRaw - 16 * mebibyte) : long.MaxValue;
+        int scratchWindow = (int)Math.Clamp(availableScratch / scratchUnit, 1, scratchUnitsTotal);
         using var memBudget = new SemaphoreSlim(budgetUnitsTotal, budgetUnitsTotal);
+        using var scratchBudget = new SemaphoreSlim(scratchUnitsTotal, scratchUnitsTotal);
         using var linkedCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
         CancellationToken linkedCt = linkedCts.Token;
         var seen = _objects.Keys.ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var storage = new StorageTopology();
 
-        static int EstimateBudgetUnits(long size)
+        (int Memory, int Scratch, bool Stage) EstimateBudget(long size, string relPath)
         {
-            if (size <= 0 || size > InMemoryCompressThresholdBytes) return 1;
-            return Math.Clamp((int)((size + (1024 * 1024 - 1)) / (1024 * 1024)), 1, 64);
+            bool segment = findBase != null && WtPackCompression.IsSegmentDeltaPath(relPath);
+            bool advanced = _formatVersion == 3 && level != CompressionLevel.NoCompression &&
+                (WtPackCompression.IsMap(relPath) || (findBase != null && WtPackCompression.CanEncodeDelta(relPath, size)));
+            int buffered = size > InMemoryCompressThresholdBytes ? 12 : (int)Math.Max(1, (size + mebibyte - 1) / mebibyte) * 4;
+            int memory = advanced ? Math.Min(budgetUnitsTotal, buffered + (segment ? 192 : 112)) : buffered;
+            long scratch = level == CompressionLevel.NoCompression ? 0
+                : size > InMemoryCompressThresholdBytes ? 1 + size / (advanced ? scratchUnit / 2 : scratchUnit)
+                : advanced && size > PackPayload.MemoryLimit ? 1 : 0;
+            bool stage = scratch == 0 || availableScratch / scratchUnit >= scratch;
+            int reservation = scratch == 0 ? 0
+                : !stage && !advanced ? 0
+                : scratch > scratchWindow ? scratchUnitsTotal
+                : (int)Math.Ceiling(scratch * (double)scratchUnitsTotal / scratchWindow);
+            return (memory, reservation, stage);
+        }
+
+        void ReleaseBudget(int memory, int scratch)
+        {
+            memBudget.Release(memory);
+            if (scratch > 0) scratchBudget.Release(scratch);
         }
 
         Task producer = Task.Run(async () =>
@@ -523,23 +586,25 @@ public sealed class WtPackWriter : IDisposable
                     if (!seen.Add(item.Sha256))
                         continue;
 
-                    int units = EstimateBudgetUnits(item.Size);
-                    for (int u = 0; u < units; u++)
+                    var (memory, scratch, stage) = EstimateBudget(item.Size, item.SampleRelPath);
+                    for (int u = 0; u < memory; u++)
                         await memBudget.WaitAsync(linkedCt);
+                    for (int u = 0; u < scratch; u++)
+                        await scratchBudget.WaitAsync(linkedCt);
 
                     await workerSlots.WaitAsync(linkedCt);
 
                     var capturedItem = item;
-                    int capturedUnits = units;
                     Task<PreparedPackObject> prepTask = Task.Run(() =>
                     {
                         try
                         {
-                            return PrepareFileForPack(capturedItem.Sha256, capturedItem.SourceFilePath, level, linkedCt);
+                            return PreparePackObject(capturedItem.Sha256, capturedItem.SourceFilePath, capturedItem.Size,
+                                capturedItem.SampleRelPath, level, findBase, stage, storage, linkedCt);
                         }
                         catch
                         {
-                            memBudget.Release(capturedUnits);
+                            ReleaseBudget(memory, scratch);
                             throw;
                         }
                         finally
@@ -550,14 +615,13 @@ public sealed class WtPackWriter : IDisposable
 
                     try
                     {
-                        await channel.Writer.WriteAsync((prepTask, capturedItem.Size, capturedItem.SampleRelPath), linkedCt);
+                        await channel.Writer.WriteAsync((prepTask, capturedItem.Size, capturedItem.SampleRelPath, memory, scratch), linkedCt);
                     }
                     catch
                     {
                         try
                         {
-                            using var abandoned = await prepTask;
-                            memBudget.Release(capturedUnits);
+                            DisposePrepared(await prepTask, memory, scratch);
                         }
                         catch { }
                         throw;
@@ -571,24 +635,25 @@ public sealed class WtPackWriter : IDisposable
             }
         }, CancellationToken.None);
 
-        Exception? consumerError = null;
+        void DisposePrepared(PreparedPackObject prepared, int memory, int scratch)
+        {
+            try { prepared.Dispose(); }
+            finally { ReleaseBudget(memory, scratch); }
+        }
+
         try
         {
-            await foreach (var (prepTask, size, sampleRel) in channel.Reader.ReadAllAsync(ct))
+            await foreach (var (prepTask, size, sampleRel, memory, scratch) in channel.Reader.ReadAllAsync(ct))
             {
-                int units = EstimateBudgetUnits(size);
-                using var prepared = await prepTask;
+                var prepared = await prepTask;
                 try
                 {
                     ct.ThrowIfCancellationRequested();
-                    if (_formatVersion < 3 || level == CompressionLevel.NoCompression
-                        || !TryAddOptimized(prepared, sampleRel, findBase, ct))
-                        AddPreparedObject(prepared);
+                    AddPreparedObject(prepared, ct);
                 }
                 finally
                 {
-                    prepared.Dispose();
-                    memBudget.Release(units);
+                    DisposePrepared(prepared, memory, scratch);
                 }
 
                 countDone++;
@@ -600,126 +665,195 @@ public sealed class WtPackWriter : IDisposable
             }
             await producer;
         }
-        catch (Exception ex)
+        catch
         {
-            consumerError = ex;
             linkedCts.Cancel();
+            try { await producer; } catch { }
             // Drain any already-queued tasks so rented ArrayPool buffers are cleanly returned
             while (channel.Reader.TryRead(out var leftover))
             {
-                int units = EstimateBudgetUnits(leftover.Size);
                 try
                 {
-                    using var p = await leftover.Task;
-                    memBudget.Release(units);
+                    DisposePrepared(await leftover.Task, leftover.Memory, leftover.Scratch);
                 }
                 catch { }
             }
-            try { await producer; } catch { }
             throw;
+        }
+    }
+
+    private PreparedPackObject PreparePackObject(string sha256, string path, long size, string relPath,
+        CompressionLevel level, Func<string, CancellationToken, (PackDeltaBase Base, string Path)?>? findBase, bool stage, StorageTopology storage,
+        CancellationToken ct)
+    {
+        bool map = _formatVersion == 3 && level != CompressionLevel.NoCompression && WtPackCompression.IsMap(relPath);
+        bool delta = _formatVersion == 3 && level != CompressionLevel.NoCompression && findBase != null
+            && WtPackCompression.CanEncodeDelta(relPath, size);
+        var prepared = PrepareFileForPack(sha256, path, level, ct, size,
+            map || delta ? (input, baseline) => PrepareSmallOptimized(input, baseline, relPath, map, findBase, ct) : null);
+        if (prepared.StreamFromDisk && stage && prepared.EstimatedCompressedSize > PackPayload.MemoryLimit
+            && storage.ShareDisk(path, PrimaryOutputPath))
+            stage = false; // Avoid writing almost an extra copy to the disk already reading and writing the package.
+        if (!prepared.StreamFromDisk || (!map && !delta && (!stage || prepared.Codec == ObjectCodec.Store))) return prepared;
+
+        // Large spill files must fit on the filesystem even when the final archive is split.
+        long? fileLimit = FileSystemHelper.GetMaxSingleFileBytes(PrimaryOutputPath);
+        if (fileLimit.HasValue && prepared.RawSize >= fileLimit.Value) return prepared;
+
+        using var source = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read, 128 * 1024, FileOptions.SequentialScan);
+        if (source.Length != prepared.RawSize) throw SourceChanged(path);
+        PackByteRange[]? ranges = map ? WtPackCompression.FindTextures(source, ct) : null;
+        var basis = delta ? findBase!.Invoke(relPath, ct) : null;
+        source.Position = 0;
+        bool hasAdvancedCandidate = ranges is { Length: > 0 } || basis.HasValue;
+        if (!hasAdvancedCandidate && (!stage || prepared.Codec == ObjectCodec.Store)) return prepared;
+
+        PackPayload? independent = prepared.Codec == ObjectCodec.Brotli && stage ? NewPayload() : null;
+        using var counter = prepared.Codec == ObjectCodec.Brotli && independent == null ? new PayloadLengthCounter() : null;
+        Stream? baseline = independent ?? (Stream?)counter;
+        PackPayload? candidate = null;
+        try
+        {
+            using var digest = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+            PackDeltaBase? deltaBase = null;
+            long metadata = 0;
+            using (var brotli = baseline == null ? null : new BrotliStream(baseline, level, leaveOpen: true))
+            {
+                if (ranges is { Length: > 0 })
+                {
+                    candidate = NewPayload();
+                    WtPackCompression.EncodeTextures(source, candidate, ranges, ct, digest, brotli);
+                    metadata = 128 + 32L * ranges.Length;
+                }
+                else if (basis is { } match)
+                {
+                    metadata = DeltaMetadataSize(match.Base);
+                    long upperBound = (long)(prepared.RawSize * 0.85) - metadata;
+                    if (upperBound > 0)
+                    {
+                        candidate = NewPayload();
+                        if (WtPackCompression.EncodeSegments(source, candidate, match.Base, match.Path, upperBound, ct, digest, brotli))
+                            deltaBase = match.Base;
+                        else
+                        {
+                            candidate.Dispose();
+                            candidate = null;
+                        }
+                    }
+                }
+
+                // On early candidate rejection, finish the independent encoding from the same open input.
+                CopyStreamPooled(source, brotli ?? Stream.Null, 1024 * 1024, ct, digest);
+            }
+            if (source.Position != prepared.RawSize) throw SourceChanged(path);
+            VerifySource(prepared.Sha256, path, digest.GetHashAndReset());
+            long baselineSize = baseline?.Length ?? prepared.RawSize;
+            if (candidate != null && candidate.Length + metadata < baselineSize * (map ? 1 : 0.85))
+            {
+                var result = WithPayload(prepared, candidate, map ? ObjectCodec.ZstdTexture : ObjectCodec.ZstdSegmentDelta,
+                    ranges, deltaBase);
+                candidate = null;
+                return result;
+            }
+            if (independent == null) return prepared;
+            var fallback = WithPayload(prepared, independent, ObjectCodec.Brotli);
+            independent = null;
+            return fallback;
         }
         finally
         {
-            if (consumerError != null)
-                linkedCts.Cancel();
+            candidate?.Dispose();
+            independent?.Dispose();
         }
     }
 
-    private bool TryAddOptimized(PreparedPackObject prepared, string relPath,
-        Func<string, (PackDeltaBase Base, string Path)?>? findBase, CancellationToken ct)
+    private PreparedPackObject? PrepareSmallOptimized(Stream input, PreparedPackObject baseline, string relPath, bool map,
+        Func<string, CancellationToken, (PackDeltaBase Base, string Path)?>? findBase, CancellationToken ct)
     {
-        if (prepared.RawSize == 0) return false;
-        if (WtPackCompression.IsMap(relPath))
+        PackPayload? payload = null;
+        PackByteRange[]? ranges = null;
+        PackDeltaBase? deltaBase = null;
+        ObjectCodec codec;
+        try
         {
-            using var input = File.OpenRead(prepared.SourceFilePath);
-            var ranges = WtPackCompression.FindTextures(input, ct);
-            if (ranges.Length == 0) return false;
-            using var encoded = CreateCandidateFile();
-            WtPackCompression.EncodeTextures(input, encoded, ranges, ct);
-            long candidateSize = encoded.Length + 128 + 32 * ranges.Length;
-            if (candidateSize >= IndependentSize(input, prepared, candidateSize, ct)) return false;
-            CheckSource(input, prepared, ct);
-            encoded.Position = 0;
-            AddOptimized(prepared, ObjectCodec.ZstdTexture, ranges, null,
-                dst => CopyStreamPooled(encoded, dst, 128 * 1024, ct));
-            return true;
+            if (map)
+            {
+                ranges = WtPackCompression.FindTextures(input, ct);
+                if (ranges.Length == 0) return null;
+                payload = NewPayload();
+                WtPackCompression.EncodeTextures(input, payload, ranges, ct);
+                if (payload.Length + 128 + 32L * ranges.Length >= baseline.PayloadLength) return null;
+                codec = ObjectCodec.ZstdTexture;
+            }
+            else if (findBase?.Invoke(relPath, ct) is { } basis)
+            {
+                deltaBase = basis.Base;
+                long metadata = DeltaMetadataSize(deltaBase);
+                if (WtPackCompression.IsSegmentDeltaPath(relPath))
+                {
+                    long upperBound = (long)(baseline.PayloadLength * 0.85) - metadata;
+                    if (upperBound <= 0) return null;
+                    payload = NewPayload();
+                    if (!WtPackCompression.EncodeSegments(input, payload, deltaBase, basis.Path, upperBound, ct)
+                        || payload.Length + metadata >= baseline.PayloadLength * 0.85) return null;
+                    codec = ObjectCodec.ZstdSegmentDelta;
+                }
+                else
+                {
+                    var patch = WtPackCompression.EncodePatch(input, deltaBase, basis.Path, ct);
+                    if (patch is not { } encoded || encoded.Payload.Length + metadata
+                        + 32L * encoded.Ranges.Length >= baseline.PayloadLength * 0.85) return null;
+                    ranges = encoded.Ranges;
+                    payload = NewPayload();
+                    payload.Write(encoded.Payload);
+                    codec = ObjectCodec.ZstdPatch;
+                }
+            }
+            else return null;
+
+            var result = WithPayload(baseline, payload, codec, ranges, deltaBase);
+            payload = null;
+            return result;
         }
-
-        if (!WtPackCompression.CanEncodeDelta(relPath, prepared.RawSize)
-            || findBase?.Invoke(relPath) is not { } basis) return false;
-        using var target = File.OpenRead(prepared.SourceFilePath);
-        long metadataSize = 256L + basis.Base.RelPath.Length * 4L;
-        if (WtPackCompression.IsSegmentDeltaPath(relPath))
-        {
-            long upperBound = (long)((prepared.StreamFromDisk ? prepared.RawSize : prepared.PayloadLength) * 0.85)
-                - metadataSize;
-            if (upperBound <= 0) return false;
-            using var encoded = CreateCandidateFile();
-            if (!WtPackCompression.EncodeSegments(target, encoded, basis.Base, basis.Path, upperBound, ct)) return false;
-            long candidateSize = encoded.Length + metadataSize;
-            if (candidateSize >= IndependentSize(target, prepared, candidateSize, ct) * 0.85) return false;
-            CheckSource(target, prepared, ct);
-            encoded.Position = 0;
-            AddOptimized(prepared, ObjectCodec.ZstdSegmentDelta, null, basis.Base,
-                dst => CopyStreamPooled(encoded, dst, 128 * 1024, ct));
-            return true;
-        }
-
-        var patch = WtPackCompression.EncodePatch(target, basis.Base, basis.Path, ct);
-        if (patch is not { } delta || delta.Payload.Length + metadataSize
-            + 32L * delta.Ranges.Length >= prepared.PayloadLength * 0.85) return false;
-        CheckSource(target, prepared, ct);
-        AddOptimized(prepared, ObjectCodec.ZstdPatch, delta.Ranges, basis.Base, dst => dst.Write(delta.Payload));
-        return true;
+        finally { payload?.Dispose(); }
     }
 
-    private FileStream CreateCandidateFile()
+    private static long DeltaMetadataSize(PackDeltaBase basis) => 256L + basis.RelPath.Length * 4L;
+
+    private PackPayload NewPayload() => new(Path.GetDirectoryName(PrimaryOutputPath)!);
+
+    private static PreparedPackObject WithPayload(PreparedPackObject source, PackPayload payload, ObjectCodec codec,
+        PackByteRange[]? ranges = null, PackDeltaBase? basis = null) => new(null)
     {
-        string path = Path.Combine(Path.GetDirectoryName(PrimaryOutputPath)!, $".wtsynth-{Guid.NewGuid():N}.tmp");
-        return new FileStream(path, FileMode.CreateNew, FileAccess.ReadWrite, FileShare.None,
-            128 * 1024, FileOptions.DeleteOnClose);
+        Sha256 = source.Sha256, SourceFilePath = source.SourceFilePath, RawSize = source.RawSize,
+        CompressionLevel = source.CompressionLevel, Codec = codec, StagedPayload = payload, Ranges = ranges, DeltaBase = basis
+    };
+
+    private static IOException SourceChanged(string path) =>
+        new($"Source file changed since the recipe was built: {path}");
+
+    private static void VerifySource(string expected, string path, ReadOnlySpan<byte> digest)
+    {
+        if (!Convert.ToHexString(digest).Equals(expected, StringComparison.OrdinalIgnoreCase))
+            throw SourceChanged(path);
     }
 
-    private static long IndependentSize(FileStream input, PreparedPackObject prepared, long candidateSize,
-        CancellationToken ct)
+    private static void CopyVerifiedSource(FileStream source, Stream destination, PreparedPackObject prepared, CancellationToken ct)
     {
-        if (!prepared.StreamFromDisk) return prepared.PayloadLength;
-        if (prepared.Codec != ObjectCodec.Brotli || candidateSize >= prepared.RawSize) return prepared.RawSize;
-        using var counter = new PayloadLengthCounter();
-        input.Position = 0;
-        using (var brotli = new BrotliStream(counter, prepared.CompressionLevel, leaveOpen: true))
-            CopyStreamPooled(input, brotli, 1024 * 1024, ct);
-        return counter.Length;
-    }
-
-    private static void CheckSource(FileStream input, PreparedPackObject prepared, CancellationToken ct)
-    {
-        input.Position = 0;
-        ct.ThrowIfCancellationRequested();
-        if (input.Length != prepared.RawSize ||
-            !Convert.ToHexString(SHA256.HashData(input)).Equals(prepared.Sha256, StringComparison.OrdinalIgnoreCase))
-            throw new IOException($"Source file changed since the recipe was built: {prepared.SourceFilePath}");
-    }
-
-    private void AddOptimized(PreparedPackObject prepared, ObjectCodec codec, PackByteRange[]? ranges,
-        PackDeltaBase? basis, Action<Stream> write)
-    {
-        long offset = _stream.Position;
-        _objects.Add(prepared.Sha256, new PackedObjectEntry
-        {
-            Sha256 = prepared.Sha256, Offset = offset, CompressedSize = WriteObjectStream(write),
-            RawSize = prepared.RawSize, Codec = codec, Ranges = ranges, DeltaBase = basis
-        });
+        using var digest = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+        CopyStreamPooled(source, destination, 1024 * 1024, ct, digest);
+        if (source.Position != prepared.RawSize) throw SourceChanged(prepared.SourceFilePath);
+        VerifySource(prepared.Sha256, prepared.SourceFilePath, digest.GetHashAndReset());
     }
 
     private sealed class PayloadLengthCounter : Stream
     {
         private long _length;
         public override long Length => _length;
+        public override long Position { get => _length; set => throw new NotSupportedException(); }
         public override bool CanRead => false;
         public override bool CanSeek => false;
         public override bool CanWrite => true;
-        public override long Position { get => _length; set => throw new NotSupportedException(); }
         public override void Write(byte[] buffer, int offset, int count) => _length += count;
         public override void Write(ReadOnlySpan<byte> buffer) => _length += buffer.Length;
         public override void Flush() { }
@@ -728,7 +862,8 @@ public sealed class WtPackWriter : IDisposable
         public override void SetLength(long value) => throw new NotSupportedException();
     }
 
-    private static void CopyStreamPooled(Stream source, Stream destination, int bufferSize, CancellationToken ct = default)
+    private static void CopyStreamPooled(Stream source, Stream destination, int bufferSize, CancellationToken ct = default,
+        IncrementalHash? digest = null)
     {
         byte[] buf = ArrayPool<byte>.Shared.Rent(bufferSize);
         try
@@ -737,6 +872,7 @@ public sealed class WtPackWriter : IDisposable
             while ((read = source.Read(buf, 0, bufferSize)) > 0)
             {
                 ct.ThrowIfCancellationRequested();
+                digest?.AppendData(buf, 0, read);
                 destination.Write(buf, 0, read);
             }
         }
@@ -759,8 +895,9 @@ public sealed class WtPackWriter : IDisposable
         return AddPreparedObject(prepared);
     }
 
-    private static bool ShouldTryCompress(string filePath, long rawSize)
+    private static bool ShouldTryCompress(string filePath, long rawSize, out long estimatedSize)
     {
+        estimatedSize = rawSize;
         // Already heavily compressed media containers: skip compression on huge ones
         string low = filePath.ToLowerInvariant();
         if (low.EndsWith(".ivf") || low.EndsWith(".ogg") || low.EndsWith(".png") || low.EndsWith(".jpg") || low.EndsWith(".zip") || low.EndsWith(".7z"))
@@ -779,6 +916,8 @@ public sealed class WtPackWriter : IDisposable
                 {
                     br.Write(sample, 0, r);
                 }
+                if (r == 0) return false;
+                estimatedSize = (long)Math.Min(rawSize, rawSize * (ms.Length / (double)r));
                 return ms.Length < (long)(r * 0.96);
             }
             finally
@@ -841,7 +980,8 @@ public sealed class WtPackWriter : IDisposable
         PackKind packKind = PackKind.FullOnlineSynthesis,
         string? sourceWopVersion = null,
         string? sourceRecipeId = null,
-        IEnumerable<string>? deletedPaths = null)
+        IEnumerable<string>? deletedPaths = null,
+        CompressionLevel footerCompression = CompressionLevel.SmallestSize)
     {
         if (_finalized) return;
         _finalized = true;
@@ -862,7 +1002,7 @@ public sealed class WtPackWriter : IDisposable
 
         byte[] rawJson = JsonSerializer.SerializeToUtf8Bytes(footer, RecipeSerializer.CompactJsonOptions);
         using var compFooter = new MemoryStream();
-        using (var br = new BrotliStream(compFooter, CompressionLevel.SmallestSize, leaveOpen: true))
+        using (var br = new BrotliStream(compFooter, footerCompression, leaveOpen: true))
         {
             br.Write(rawJson, 0, rawJson.Length);
         }
@@ -1239,6 +1379,7 @@ public sealed class WtPackReader : IObjectProvider
                 ICryptoTransform? decryptor = null;
                 CryptoStream? cryptoStream = null;
                 BoundedReadStream? slice = null;
+                BufferedStream? bufferedPayload = null;
                 BrotliStream? brotliStream = null;
                 byte[] buf = ArrayPool<byte>.Shared.Rent(256 * 1024);
 
@@ -1260,26 +1401,33 @@ public sealed class WtPackReader : IObjectProvider
                         aes.Key = _encryptionKey;
                         aes.IV = iv;
                         decryptor = aes.CreateDecryptor();
-                        cryptoStream = new CryptoStream(slice, decryptor, CryptoStreamMode.Read, leaveOpen: true);
+                        bufferedPayload = obj.CompressedSize > 128 * 1024 ? new BufferedStream(slice, 128 * 1024) : null;
+                        cryptoStream = new CryptoStream(bufferedPayload ?? (Stream)slice, decryptor, CryptoStreamMode.Read, leaveOpen: true);
                         compressedStream = cryptoStream;
                     }
                     else
                     {
                         slice = new BoundedReadStream(pkg, obj.CompressedSize);
-                        compressedStream = slice;
+                        if (obj.Codec != ObjectCodec.Store && obj.CompressedSize > 128 * 1024)
+                            bufferedPayload = new BufferedStream(slice, 128 * 1024);
+                        compressedStream = bufferedPayload ?? (Stream)slice;
                     }
 
                     if (obj.RequiresV3)
                     {
-                        using var decoded = new FileStream(tempPath, FileMode.Create, FileAccess.Write, FileShare.None);
+                        using var decoded = new FileStream(tempPath, FileMode.Create, FileAccess.Write, FileShare.None, 256 * 1024);
+                        using var digest = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
                         try
                         {
-                            WtPackCompression.Decode(obj, compressedStream, decoded, deltaBasePath, ct);
+                            WtPackCompression.Decode(obj, compressedStream, decoded, deltaBasePath, ct, digest);
                         }
                         catch (Exception ex) when (ex is ZstdSharp.ZstdException or EndOfStreamException)
                         {
                             throw new InvalidDataException($"Damaged compressed object {obj.Sha256}.", ex);
                         }
+                        if (decoded.Length != obj.RawSize ||
+                            !Convert.ToHexString(digest.GetHashAndReset()).Equals(obj.Sha256, StringComparison.OrdinalIgnoreCase))
+                            throw new InvalidDataException($"SHA-256 or size verification failed extracting {obj.Sha256}.");
                         decoded.Flush(flushToDisk: true);
                     }
                     else
@@ -1314,15 +1462,9 @@ public sealed class WtPackReader : IObjectProvider
                     cryptoStream?.Dispose();
                     decryptor?.Dispose();
                     aes?.Dispose();
+                    bufferedPayload?.Dispose();
                     slice?.Dispose();
                 }
-            }
-
-            if (obj.RequiresV3)
-            {
-                string actual = await InstancePaths.HashAsync(tempPath, ct);
-                if (new FileInfo(tempPath).Length != obj.RawSize || !actual.Equals(obj.Sha256, StringComparison.OrdinalIgnoreCase))
-                    throw new InvalidDataException($"SHA-256 or size verification failed extracting {obj.Sha256}.");
             }
 
             if (File.Exists(destinationPath))
@@ -1460,9 +1602,14 @@ internal sealed class BoundedReadStream : Stream
 
     public override int Read(byte[] buffer, int offset, int count)
     {
+        return Read(buffer.AsSpan(offset, count));
+    }
+
+    public override int Read(Span<byte> buffer)
+    {
         if (_remaining <= 0) return 0;
-        int toRead = (int)Math.Min(count, _remaining);
-        int read = _inner.Read(buffer, offset, toRead);
+        int toRead = (int)Math.Min(buffer.Length, _remaining);
+        int read = _inner.Read(buffer[..toRead]);
         _remaining -= read;
         return read;
     }

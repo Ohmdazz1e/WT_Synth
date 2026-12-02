@@ -35,6 +35,31 @@ public static class SystemGuards
         return GetFileInformationByHandle(handle, out var info) && info.NumberOfLinks == 1;
     }
 
+    internal readonly record struct FileStamp(uint Volume, ulong Index, ulong Size, ulong WriteTime, uint Attributes)
+    {
+        internal bool SameFile(FileStamp other) => Volume == other.Volume && Index == other.Index;
+        internal bool ReadOnly => (Attributes & (uint)FileAttributes.ReadOnly) != 0;
+    }
+
+    internal static FileStamp? ReadFileStamp(string path, bool requireSingleLink = false)
+    {
+        if (!OperatingSystem.IsWindows()) return null;
+        static ulong Combine(uint high, uint low) => ((ulong)high << 32) | low;
+        try
+        {
+            using var handle = File.OpenHandle(path, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete);
+            if (!GetFileInformationByHandle(handle, out var info) || (requireSingleLink && info.NumberOfLinks != 1)
+                || (info.Attributes & (uint)(FileAttributes.Directory | FileAttributes.ReparsePoint)) != 0)
+                return null;
+            return new FileStamp(info.VolumeSerialNumber, Combine(info.IndexHigh, info.IndexLow),
+                Combine(info.SizeHigh, info.SizeLow),
+                Combine(unchecked((uint)info.WriteTime.dwHighDateTime), unchecked((uint)info.WriteTime.dwLowDateTime)),
+                info.Attributes);
+        }
+        catch (IOException) { return null; }
+        catch (UnauthorizedAccessException) { return null; }
+    }
+
     private const uint PROCESS_QUERY_LIMITED_INFORMATION = 0x1000;
 
     [DllImport("kernel32.dll", SetLastError = true)]

@@ -60,6 +60,7 @@ public partial class MainWindow : Window
     private DiffRetentionSelection? _synthDiffSelection;
     private DiffRetentionSelection? _packDiffSelection;
     private List<(RecipeDocument Recipe, string GoldenDir)>? _packCachedSources;
+    private ReviewedPackDonors? _reviewedPackDonors;
     private DiffRetentionSelection? _deltaDiffSelection;
     private RecipeDocument? _deltaCachedSrcRecipe;
     private RecipeDocument? _deltaCachedDstRecipe;
@@ -72,6 +73,7 @@ public partial class MainWindow : Window
     public MainWindow()
     {
         InitializeComponent();
+        Closed += (_, _) => _reviewedPackDonors?.Dispose();
         BackupCenter.RunOperation = RunBackupOperationAsync;
         BackupCenter.InstanceChanged = InvalidateVerifyResultsForTarget;
         MainTabs.Tag = _recipes;
@@ -1369,6 +1371,7 @@ public partial class MainWindow : Window
 
                 PlanSummaryText.Text = mSummary;
                 Log(mSummary);
+                foreach (string hint in mPlan.CopyDiagnostics?.FormatHints() ?? []) Log(hint);
                 foreach (string missing in Synthesizer.DescribeMissing(mPlan.FileItems).Take(5))
                     Log(missing);
 
@@ -1478,6 +1481,7 @@ public partial class MainWindow : Window
 
             PlanSummaryText.Text = summary;
             Log(summary);
+            foreach (string hint in plan.CopyDiagnostics?.FormatHints() ?? []) Log(hint);
             foreach (string missing in Synthesizer.DescribeMissing(plan.Items).Take(5))
                 Log(missing);
 
@@ -1512,7 +1516,7 @@ public partial class MainWindow : Window
                 saveOptions: synthSaveOptions,
                 saveSource: fallbackWop,
                 saveTemplateAssembly: Assembly.GetExecutingAssembly());
-            Log($"完成！耗时 {res.ElapsedSeconds}s | 硬链接 {res.HardlinkedCount} | 复制 {res.CopiedCount} | 解压 {res.ExtractedCount} | 跳过可选 {res.SkippedOptionalCount}");
+            Log($"完成！耗时 {res.ElapsedSeconds}s | 新建硬链接 {res.HardlinkedCount} | 保留现有链接 {res.PreservedHardlinkCount} | 复制 {res.CopiedCount} | 解压 {res.ExtractedCount} | 跳过可选 {res.SkippedOptionalCount}");
 
             string saveNote = FormatSaveInheritanceSummary(res.SaveResult);
             if (!string.IsNullOrEmpty(saveNote)) Log(saveNote.Trim());
@@ -1654,6 +1658,10 @@ public partial class MainWindow : Window
 
         var sw = Stopwatch.StartNew();
         var (ct, progress) = BeginOperation("扫描打包差异", sw);
+        _reviewedPackDonors?.Dispose();
+        _reviewedPackDonors = null;
+        ReviewedPackDonors? reviewed = !ignoreCache && reuseMode != ReuseMode.AbsoluteCompatibilityStandalone && onlineDirs.Count > 0
+            ? new ReviewedPackDonors(onlineDirs, reuseMode) : null;
 
         try
         {
@@ -1687,6 +1695,12 @@ public partial class MainWindow : Window
                     DiffScanContext.OnlinePackCreation,
                     dlg.ResultEntries,
                     excludeOrKeepPatternText: PackExcludePatternBox.Text);
+                if (reviewed != null)
+                {
+                    reviewed.Donors = scan.CachedReferenceDonors;
+                    _reviewedPackDonors = reviewed;
+                    reviewed = null;
+                }
                 PackEnableDiffReviewCheck.IsChecked = true;
                 string summary = _packDiffSelection.FormatSummary(DiffScanContext.OnlinePackCreation);
                 PackDiffSummaryText.Text = summary;
@@ -1710,6 +1724,7 @@ public partial class MainWindow : Window
         }
         finally
         {
+            reviewed?.Dispose();
             EndOperation(sw);
         }
     }
@@ -1718,6 +1733,8 @@ public partial class MainWindow : Window
     {
         _packDiffSelection = null;
         _packCachedSources = null;
+        _reviewedPackDonors?.Dispose();
+        _reviewedPackDonors = null;
         PackEnableDiffReviewCheck.IsChecked = false;
         PackExcludePatternBox.Text = "";
         PackDiffSummaryText.Text = "未定制（默认保留并打包全部差异文件）";
@@ -1780,6 +1797,8 @@ public partial class MainWindow : Window
 
         var sw = Stopwatch.StartNew();
         var (ct, progress) = BeginOperation("制作在线合成包", sw);
+        using var reviewedDonors = _reviewedPackDonors;
+        _reviewedPackDonors = null;
 
         try
         {
@@ -1828,6 +1847,7 @@ public partial class MainWindow : Window
                 }
             }
 
+            IReadOnlyList<DonorPool>? reusablePools = ignoreCache ? null : reviewedDonors?.TryReuse(onlineDirs, reuseMode);
             var onlinePools = new List<DonorPool>();
             if (reuseMode == ReuseMode.AbsoluteCompatibilityStandalone)
             {
@@ -1836,13 +1856,21 @@ public partial class MainWindow : Window
             else
             {
                 string cacheDir = Path.Combine(Path.GetTempPath(), "wtsynth_pack_cache");
-                for (int i = 0; i < onlineDirs.Count; i++)
+                if (reusablePools != null)
                 {
-                    Log($"正在扫描参考联机版 #{i + 1}: {onlineDirs[i]}");
-                    var pool = new DonorPool();
-                    string? cachePath = ignoreCache ? null : Path.Combine(cacheDir, $"online_{i}.json");
-                    await pool.AddDonorDirectoryAsync(onlineDirs[i], cacheFilePath: cachePath, maxParallelism: maxParallel, progress: progress, ct: ct);
-                    onlinePools.Add(pool);
+                    onlinePools.AddRange(reusablePools);
+                    Log($"复用刚才差异审阅的参考目录索引（{onlinePools.Count} 个）。");
+                }
+                else
+                {
+                    for (int i = 0; i < onlineDirs.Count; i++)
+                    {
+                        Log($"正在扫描参考联机版 #{i + 1}: {onlineDirs[i]}");
+                        var pool = new DonorPool();
+                        string? cachePath = ignoreCache ? null : Path.Combine(cacheDir, $"online_{i}.json");
+                        await pool.AddDonorDirectoryAsync(onlineDirs[i], cacheFilePath: cachePath, maxParallelism: maxParallel, progress: progress, ct: ct);
+                        onlinePools.Add(pool);
+                    }
                 }
             }
 
@@ -1865,7 +1893,8 @@ public partial class MainWindow : Window
                 password: string.IsNullOrEmpty(packPassword) ? null : packPassword,
                 diffSelection: diffSelection,
                 progress: progress,
-                ct: ct);
+                ct: ct,
+                maxParallelism: maxParallel);
 
             if (exportRecipe)
             {
@@ -2622,6 +2651,7 @@ public partial class MainWindow : Window
 
             MigratePatchInfoText.Text = summary;
             Log(summary);
+            foreach (string hint in plan.CopyDiagnostics?.FormatHints() ?? []) Log(hint);
             foreach (string missing in Synthesizer.DescribeMissing(plan.FileItems).Take(5))
                 Log(missing);
 

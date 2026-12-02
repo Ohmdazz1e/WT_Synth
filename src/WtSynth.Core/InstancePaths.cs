@@ -1,3 +1,4 @@
+using System.Buffers;
 using System.Security.Cryptography;
 using System.Text.Json;
 
@@ -131,32 +132,51 @@ internal static class InstancePaths
     }
 
     internal static async Task<string> CopyAndHashAsync(Stream source, Stream? destination, long size, CancellationToken ct)
+        => (await TransferAsync(source, destination, size, hash: true, overlap: false, ct))!;
+
+    internal static async Task<string?> TransferAsync(Stream source, Stream? destination, long size, bool hash,
+        bool overlap, CancellationToken ct)
     {
-        using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
-        byte[] buffer = System.Buffers.ArrayPool<byte>.Shared.Rent(128 * 1024);
+        using var digest = hash ? IncrementalHash.CreateHash(HashAlgorithmName.SHA256) : null;
+        int blockSize = size >= 8 * 1024 * 1024 ? 1024 * 1024 : 128 * 1024;
+        byte[] buffer = ArrayPool<byte>.Shared.Rent(blockSize);
+        byte[]? nextBuffer = overlap && size > blockSize ? ArrayPool<byte>.Shared.Rent(blockSize) : null;
         long remaining = size;
         try
         {
-            int read;
-            while ((read = await source.ReadAsync(buffer.AsMemory(), ct)) != 0)
+            int read = await source.ReadAsync(buffer.AsMemory(0, blockSize), ct);
+            while (read != 0)
             {
                 if (read > remaining) throw new InvalidDataException("File exceeded its declared size.");
                 remaining -= read;
-                hash.AppendData(buffer, 0, read);
+                digest?.AppendData(buffer, 0, read);
+                if (nextBuffer != null && destination != null)
+                {
+                    var nextRead = source.ReadAsync(nextBuffer.AsMemory(0, blockSize), ct);
+                    try { await destination.WriteAsync(buffer.AsMemory(0, read), ct); }
+                    finally { read = await nextRead; }
+                    (buffer, nextBuffer) = (nextBuffer, buffer);
+                    continue;
+                }
                 if (destination != null) await destination.WriteAsync(buffer.AsMemory(0, read), ct);
+                read = await source.ReadAsync(buffer.AsMemory(0, blockSize), ct);
             }
             if (remaining != 0) throw new InvalidDataException("File ended before its declared size.");
-            return Convert.ToHexString(hash.GetHashAndReset()).ToLowerInvariant();
+            return digest == null ? null : Convert.ToHexString(digest.GetHashAndReset()).ToLowerInvariant();
         }
         finally
         {
-            System.Buffers.ArrayPool<byte>.Shared.Return(buffer);
+            ArrayPool<byte>.Shared.Return(buffer);
+            if (nextBuffer != null) ArrayPool<byte>.Shared.Return(nextBuffer);
         }
     }
 
+    internal static FileStream OpenSequentialRead(string path) =>
+        new(path, FileMode.Open, FileAccess.Read, FileShare.Read, 1, FileOptions.Asynchronous | FileOptions.SequentialScan);
+
     internal static async Task<string> HashAsync(string path, CancellationToken ct)
     {
-        await using var file = File.OpenRead(path);
+        await using var file = OpenSequentialRead(path);
         return await CopyAndHashAsync(file, null, file.Length, ct);
     }
 

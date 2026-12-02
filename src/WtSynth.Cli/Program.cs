@@ -68,7 +68,7 @@ internal static partial class Program
             Commands:
               ingest       --wop <dir> --out <recipe.wtrecipe.json> [--out-br <file.wtrecipe.br>] [--out-sha <file.sha256>] [--version <ver>]
               export-manifest --wop <dir> --out <baseline.wtrecipe.br> [--version <ver>]
-              pack         --wop <dir> [--recipe <file>] [--online <dir> ...] --out <file.wtpack> [--password <pwd>] [--reuse-mode smaller|compat|absolute] [--split-size auto|0|fat32|1900M|3800M] [--custom-version <text>] [--pack-desc <text>] [--include-infantry] [--exclude-pattern <pat>] [--level fastest|optimal|none]
+              pack         --wop <dir> [--recipe <file>] [--online <dir> ...] --out <file.wtpack> [--password <pwd>] [--reuse-mode smaller|compat|absolute] [--split-size auto|0|fat32|1900M|3800M] [--custom-version <text>] [--pack-desc <text>] [--include-infantry] [--exclude-pattern <pat>] [--level fastest|optimal|smallest|none] [--jobs <0=auto|N>]
               diff-pack    --from <wop-dir|.wtpack|.wtpack.001|.wtrecipe.br|.wtrecipe.json> --to <wop-dir|.wtpack|.wtpack.001> --out <delta.wtpack> [--password <pwd>] [--from-password <pwd>] [--to-password <pwd>] [--split-size auto|0|fat32|1900M|3800M] [--custom-version <text>] [--pack-desc <text>] [--include-infantry] [--keep-deleted] [--exclude-pattern <pat>] [--level fastest|optimal|none]
               split-pack   --in <file.wtpack|.wtpack.001|.zip|.zip.001> --out <out.wtpack> [--split-size 3800M|fat32|1900M|1G]
               merge-pack   --in <file.wtpack.001|.zip|.zip.001> --out <single.wtpack>
@@ -229,6 +229,9 @@ internal static partial class Program
         string? customVersion = OptionalArg(map, "custom-version");
         string? packDesc = OptionalArg(map, "pack-desc");
         string levelStr = OptionalArg(map, "level") ?? "fastest";
+        int maxParallelism = 0;
+        if (map.ContainsKey("jobs") && (!int.TryParse(OptionalArg(map, "jobs"), out maxParallelism) || maxParallelism < 0))
+            throw new ArgumentException("--jobs must be zero (automatic) or a positive integer.");
         string splitSpec = OptionalArg(map, "split-size") ?? "auto";
         long maxVolumeBytes = FileSystemHelper.ParseSplitSize(splitSpec, outPack);
         string? password = OptionalArg(map, "password");
@@ -262,7 +265,8 @@ internal static partial class Program
             else
             {
                 Console.WriteLine($"[pack] Auto-ingesting WOP directory #{i + 1}: {wopDirs[i]}");
-                r = await RecipeSerializer.IngestOfflineDirectoryAsync(wopDirs[i], progress: CreateConsoleProgress());
+                r = await RecipeSerializer.IngestOfflineDirectoryAsync(wopDirs[i], maxParallelism: maxParallelism,
+                    progress: CreateConsoleProgress());
             }
             if (!string.IsNullOrWhiteSpace(customVersion) || !string.IsNullOrWhiteSpace(packDesc))
             {
@@ -283,7 +287,8 @@ internal static partial class Program
                 Console.WriteLine($"[pack] Scanning reference online donor #{i + 1}: {onlineDirs[i]}");
                 var pool = new DonorPool();
                 string? cachePath = cacheDir != null ? Path.Combine(cacheDir, $"donor_cache_{i}.json") : null;
-                await pool.AddDonorDirectoryAsync(onlineDirs[i], cacheFilePath: cachePath, progress: CreateConsoleProgress());
+                await pool.AddDonorDirectoryAsync(onlineDirs[i], cacheFilePath: cachePath, maxParallelism: maxParallelism,
+                    progress: CreateConsoleProgress());
                 onlinePools.Add(pool);
             }
         }
@@ -301,7 +306,8 @@ internal static partial class Program
             maxVolumeBytes: maxVolumeBytes,
             password: password,
             diffSelection: diffSelection,
-            progress: CreateConsoleProgress());
+            progress: CreateConsoleProgress(),
+            maxParallelism: maxParallelism);
 
         Console.WriteLine("\nPack Build Complete:");
         Console.WriteLine($"  Output Package    : {res.OutputPath}");
@@ -515,6 +521,7 @@ internal static partial class Program
         Console.WriteLine($"  Delete Obsolete   : {plan.FilesToDelete.Count}");
         Console.WriteLine($"  Skip Optional     : {plan.SkipOptionalCount}");
         Console.WriteLine($"  Unresolved Missing: {plan.MissingCount} ({Hashing.FormatBytes(plan.MissingBytes)})");
+        foreach (string hint in plan.CopyDiagnostics?.FormatHints() ?? []) Console.WriteLine($"  {hint}");
         foreach (string missing in Synthesizer.DescribeMissing(plan.FileItems).Take(5))
             Console.WriteLine($"    {missing}");
 
@@ -583,6 +590,7 @@ internal static partial class Program
             Console.WriteLine($"  Delete Obsolete   : {mPlan.FilesToDelete.Count}");
             Console.WriteLine($"  Skip Optional     : {mPlan.SkipOptionalCount}");
             Console.WriteLine($"  Unresolved Missing: {mPlan.MissingCount} ({Hashing.FormatBytes(mPlan.MissingBytes)})");
+            foreach (string hint in mPlan.CopyDiagnostics?.FormatHints() ?? []) Console.WriteLine($"  {hint}");
             foreach (string missing in Synthesizer.DescribeMissing(mPlan.FileItems).Take(5))
                 Console.WriteLine($"    {missing}");
 
@@ -664,6 +672,7 @@ internal static partial class Program
         foreach (string missing in Synthesizer.DescribeMissing(plan.Items).Take(5))
             Console.WriteLine($"    {missing}");
         Console.WriteLine($"  Extra Disk Needed : {Hashing.FormatBytes(plan.EstimatedDiskBytesNeeded)}");
+        foreach (string hint in plan.CopyDiagnostics?.FormatHints() ?? []) Console.WriteLine($"  {hint}");
 
         var compat = CompatibilityEvaluator.EvaluateExact(donorPool, recipe, provider, reuseMode, includeInfantry);
         Console.WriteLine($"  Compat Rating     : {compat.Grade} ({compat.Score}/100) — {compat.VerdictTitle} [{compat.VersionRelationLabel}]");
@@ -674,7 +683,7 @@ internal static partial class Program
         var res = await Synthesizer.ExecuteAsync(plan, provider, progress: CreateConsoleProgress(),
             createRestorePoint: !HasFlag(map, "no-restore-point"), saveOptions: saveOptions);
         Console.WriteLine($"\nSynthesis Complete ({res.ElapsedSeconds}s) -> {res.TargetDirectory}");
-        Console.WriteLine($"  Hardlinked: {res.HardlinkedCount} | Copied: {res.CopiedCount} | Extracted: {res.ExtractedCount} | Skipped Optional: {res.SkippedOptionalCount}");
+        Console.WriteLine($"  Hardlinked: {res.HardlinkedCount} | Existing links kept: {res.PreservedHardlinkCount} | Copied: {res.CopiedCount} | Extracted: {res.ExtractedCount} | Skipped Optional: {res.SkippedOptionalCount}");
 
         PrintSaveResult(res.SaveResult);
         PrintRecoveryLocations(res.RestorePointId, null);

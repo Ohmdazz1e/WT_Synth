@@ -32,6 +32,7 @@ public sealed class DeltaPackBuildResult
 
 public sealed class WopMigrationPlan
 {
+    public CopyPlanDiagnostics? CopyDiagnostics { get; internal set; }
     public string SourceDirectory { get; set; } = "";
     public string TargetDirectory { get; set; } = "";
     public bool IsInPlace => Path.GetFullPath(SourceDirectory).TrimEnd(Path.DirectorySeparatorChar)
@@ -342,10 +343,6 @@ public static class WopDeltaEngine
                 .ThenBy(x => x.Entry.Sha256, StringComparer.Ordinal)
                 .ToList();
             bool sourceOnDisk = Directory.Exists(sourceInputPath);
-            var sourcePools = new IReadOnlyList<DonorSourceInfo>[]
-            {
-                new[] { new DonorSourceInfo { RootPath = sourceInputPath, IsWopRoot = true } }
-            };
             bool useV3 = ordered.Any(item =>
             {
                 if (item.FromPackReader && dstPackReader != null)
@@ -422,6 +419,7 @@ public static class WopDeltaEngine
                         maxParallelism, ct, sourceOnDisk ? FindSourceBase : null);
                 }
 
+                ct.ThrowIfCancellationRequested();
                 string desc = string.IsNullOrWhiteSpace(customDescription)
                     ? $"WOP Delta Patch: {srcRecipe.WopVersion} -> {dstRecipe.WopVersion}"
                     : customDescription.Trim();
@@ -432,7 +430,9 @@ public static class WopDeltaEngine
                     packKind: PackKind.WopDeltaPatch,
                     sourceWopVersion: srcRecipe.WopVersion,
                     sourceRecipeId: srcRecipe.RecipeId,
-                    deletedPaths: deletedPaths);
+                    deletedPaths: deletedPaths,
+                    footerCompression: compressionLevel is CompressionLevel.Fastest or CompressionLevel.NoCompression
+                        ? CompressionLevel.Fastest : CompressionLevel.SmallestSize);
 
                 primaryOutput = writer.PrimaryOutputPath;
                 outputVolumes = writer.OutputVolumePaths.ToList();
@@ -442,10 +442,10 @@ public static class WopDeltaEngine
             bool MatchesSourceRecipe(PackDeltaBase basis) => srcByPath.TryGetValue(basis.RelPath, out var sourceFile)
                 && sourceFile.Size == basis.Size && sourceFile.Sha256.Equals(basis.Sha256, StringComparison.OrdinalIgnoreCase);
 
-            (PackDeltaBase Base, string Path)? FindSourceBase(string relPath)
+            (PackDeltaBase Base, string Path)? FindSourceBase(string relPath, CancellationToken token)
             {
-                var found = WtPackCompression.FindCommonBase(relPath, sourcePools, ct);
-                return found is { } basis && MatchesSourceRecipe(basis.Base) ? found : null;
+                token.ThrowIfCancellationRequested();
+                return WtPackCompression.FindRecipeBase(relPath, sourceInputPath, srcByPath);
             }
 
             sw.Stop();
@@ -504,6 +504,7 @@ public static class WopDeltaEngine
         string targetVol = Path.GetPathRoot(dstNorm) ?? "";
         bool targetSupportsHardlinks = !forceCopy && FileSystemHelper.SupportsHardLinks(dstNorm);
         var deltaSources = donorPool.Sources.Prepend(new DonorSourceInfo { RootPath = srcNorm, IsWopRoot = true }).ToArray();
+        var verifiedBases = new Dictionary<PackDeltaBase, string?>();
 
         var plan = new WopMigrationPlan
         {
@@ -643,10 +644,13 @@ public static class WopDeltaEngine
 
             bool verifyMatch = WtPackCompression.IsSegmentDeltaPath(entry.RelPath);
             // 2. Keep already matching files. UI and audio can differ outside the quick-hash samples.
-            if (inPlace && File.Exists(destPath))
+            bool canKeepCurrent = !forceCopy || !inPlace || (OperatingSystem.IsWindows() && File.Exists(destPath)
+                && SystemGuards.ReadFileStamp(destPath, requireSingleLink: true) != null);
+            if (inPlace && canKeepCurrent && File.Exists(destPath))
             {
                 var fi = new FileInfo(destPath);
-                if (fi.Length == entry.Size && Hashing.ComputeQuickHash(destPath, fi.Length).Equals(entry.QuickHash, StringComparison.OrdinalIgnoreCase)
+                string? cached = donorPool.FindScannedQuickHash(entry.RelPath, fi);
+                if (fi.Length == entry.Size && (cached ?? Hashing.ComputeQuickHash(destPath, fi.Length)).Equals(entry.QuickHash, StringComparison.OrdinalIgnoreCase)
                     && (!verifyMatch || Hashing.ComputeSha256(destPath).Equals(entry.Sha256, StringComparison.OrdinalIgnoreCase)))
                 {
                     plan.FileItems.Add(new PlanItem { Entry = entry, Action = PlanAction.KeepExistingUserInit });
@@ -659,7 +663,7 @@ public static class WopDeltaEngine
             if (match != null)
             {
                 // Avoid self-hardlinking a file onto itself in-place
-                if (inPlace && Path.GetFullPath(match.FullPath).Equals(Path.GetFullPath(destPath), StringComparison.OrdinalIgnoreCase))
+                if (inPlace && canKeepCurrent && Path.GetFullPath(match.FullPath).Equals(Path.GetFullPath(destPath), StringComparison.OrdinalIgnoreCase))
                 {
                     plan.FileItems.Add(new PlanItem { Entry = entry, Action = PlanAction.KeepExistingUserInit });
                     continue;
@@ -686,7 +690,7 @@ public static class WopDeltaEngine
                     continue;
                 }
 
-                if (Synthesizer.PlanExtraction(entry, objInfo, deltaSources, out providerIssue) is { } extraction)
+                if (Synthesizer.PlanExtraction(entry, objInfo, deltaSources, out providerIssue, verifiedBases) is { } extraction)
                 {
                     plan.FileItems.Add(extraction);
                     continue;
@@ -704,6 +708,7 @@ public static class WopDeltaEngine
             plan.FileItems.Add(new PlanItem { Entry = entry, Action = PlanAction.MissingUnresolved, ProviderIssue = providerIssue });
         }
 
+        plan.CopyDiagnostics = StorageTopology.DescribeCopies(plan.FileItems, dstNorm, forceCopy);
         donorPool.FlushCache();
         return plan;
     }
@@ -743,11 +748,14 @@ public static class WopDeltaEngine
             + carry.Sum(f => new FileInfo(f.SourceFullPath).Length));
         var paths = writes.Select(i => i.Entry.RelPath).Concat(deletes).Concat(carry.Select(f => f.RelPath))
             .Concat(saves.Files).Append("wtsynth_state.json");
+        var storage = new StorageTopology();
+        bool keepRestorePoint = plan.IsInPlace && createRestorePoint;
         await instance.PrepareAsync("WOP 版本更迭", paths, saves.Directories.Concat(Synthesizer.RuntimeDirectories),
-            Synthesizer.SnapshotLinkCandidates(writes, saves.Files), writeBytes, ct);
+            Synthesizer.SnapshotLinkCandidates(writes, saves.Files), writeBytes, ct,
+            Synthesizer.TransactionDegree(storage, instance.Root, maxParallelism), recordHashes: keepRestorePoint);
         try
         {
-            var decoded = await Synthesizer.StageCompressedObjectsAsync(writes, deltaPack, instance, progress, ct);
+            var decoded = await Synthesizer.StageCompressedObjectsAsync(writes, deltaPack, instance, progress, ct, maxParallelism, storage);
             instance.StartWriting();
             var synthPlan = new SynthesisPlan
             {
@@ -757,7 +765,7 @@ public static class WopDeltaEngine
                 Items = plan.FileItems
             };
             var synth = await Synthesizer.ExecutePlanAsync(synthPlan, deltaPack, instance, false, verifyExtractedSha256,
-                maxParallelism, progress, ct, decoded);
+                maxParallelism, progress, ct, decoded, storage);
 
             int deleted = 0;
             foreach (string relative in deletes)
@@ -780,11 +788,12 @@ public static class WopDeltaEngine
             SaveInheritanceResult? saveResult = null;
             if (plan.SaveOptions != null)
             {
+                instance.ForgetWrittenHashes(saves.Files);
                 saveResult = await Task.Run(() => SaveInheritanceManager.ApplySaveInheritanceCore(plan.SourceDirectory,
                     instance.Root, plan.SaveOptions, saveTemplateAssembly, ct, instance), ct);
                 saveResult.BackupDirectory = backupPath;
             }
-            string? restorePoint = await instance.CommitAsync(plan.IsInPlace && createRestorePoint, ct);
+            string? restorePoint = await instance.CommitAsync(keepRestorePoint, ct);
             return new WopMigrationResult
             {
                 TargetDirectory = instance.Root,

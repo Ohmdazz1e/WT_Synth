@@ -44,7 +44,8 @@ public static class Packager
         string? password = null,
         DiffRetentionSelection? diffSelection = null,
         IProgress<ProgressUpdate>? progress = null,
-        CancellationToken ct = default)
+        CancellationToken ct = default,
+        int maxParallelism = 0)
     {
         if (wopSources.Count == 0)
             throw new ArgumentException("At least one WOP source is required.", nameof(wopSources));
@@ -162,6 +163,7 @@ public static class Packager
             .Select(kv => (kv.Key, kv.Value.SourceFilePath, kv.Value.Size, kv.Value.SampleRelPath))
             .ToList();
         var pools = referenceOnlinePools.Select(pool => pool.Sources).ToArray();
+        var fingerprints = new WtPackCompression.BaseFingerprints();
         bool allowDelta = reuseMode == ReuseMode.SmallerSizeAllMatching && pools.Length > 0;
         bool useV3 = compressionLevel != CompressionLevel.NoCompression && packInputs.Any(item =>
             WtPackCompression.IsMap(item.SampleRelPath) ||
@@ -175,11 +177,13 @@ public static class Packager
                 writer.AddRecipe(recipe);
             }
 
-            await writer.AddFilesParallelAsync(packInputs, compressionLevel, "pack", progress, maxParallelism: 0, ct,
-                allowDelta ? relPath => WtPackCompression.FindCommonBase(relPath, pools, ct) : null);
+            await writer.AddFilesParallelAsync(packInputs, compressionLevel, "pack", progress, maxParallelism, ct,
+                allowDelta ? (relPath, token) => WtPackCompression.FindCommonBase(relPath, pools, fingerprints, token) : null);
+            ct.ThrowIfCancellationRequested();
 
             string desc = description ?? $"WOP Pack ({string.Join(", ", effectiveRecipes.Select(r => r.WopVersion))}); reuseMode={reuseMode}; optionalInfantry={includeOptionalInfantry}";
-            writer.FinalizePackage(desc, reuseMode);
+            writer.FinalizePackage(desc, reuseMode, footerCompression: compressionLevel is CompressionLevel.Fastest or CompressionLevel.NoCompression
+                ? CompressionLevel.Fastest : CompressionLevel.SmallestSize);
             primaryOutput = writer.PrimaryOutputPath;
             outputVolumes = writer.OutputVolumePaths.ToList();
             finalBytes = writer.TotalWrittenBytes;

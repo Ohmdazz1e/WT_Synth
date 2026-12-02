@@ -9,6 +9,7 @@ public sealed class SynthesisResult
     public int ExtractedCount { get; set; }
     public int SkippedOptionalCount { get; set; }
     public int PreservedUserInitCount { get; set; }
+    public int PreservedHardlinkCount { get; set; }
     public double ElapsedSeconds { get; set; }
     public string? RestorePointId { get; set; }
     public SaveInheritanceResult? SaveResult { get; set; }
@@ -37,6 +38,7 @@ public static class Synthesizer
         string targetFull = Path.GetFullPath(targetDirectory);
         string targetVol = Path.GetPathRoot(targetFull) ?? "";
         bool targetSupportsHardlinks = !forceCopy && FileSystemHelper.SupportsHardLinks(targetFull);
+        var verifiedBases = new Dictionary<PackDeltaBase, string?>();
 
         var plan = new SynthesisPlan
         {
@@ -46,6 +48,7 @@ public static class Synthesizer
             ReuseMode = reuseMode,
             IncludeOptionalInfantry = includeOptionalInfantry,
             ForceCopyInsteadOfHardlink = forceCopy,
+            IsTargetedRepair = onlyPaths != null,
             OverwriteExistingUserInit = overwriteExistingUserInit,
             Donors = donorPool.Sources.ToList()
         };
@@ -133,7 +136,7 @@ public static class Synthesizer
 
             // 3. Extract from ObjectProvider (.wtpack or future HTTP CAS)
             string? providerIssue = null;
-            if (hasProviderObj && PlanExtraction(entry, objInfo!, donorPool.Sources, out providerIssue) is { } extraction)
+            if (hasProviderObj && PlanExtraction(entry, objInfo!, donorPool.Sources, out providerIssue, verifiedBases) is { } extraction)
             {
                 plan.Items.Add(extraction);
                 continue;
@@ -146,7 +149,7 @@ public static class Synthesizer
                 var (match, byContent) = donorPool.FindBestMatch(entry, targetVol, verifyMatch);
                 if (match != null)
                 {
-                    bool canHardlink = targetSupportsHardlinks
+                    bool canHardlink = targetSupportsHardlinks && reuseMode != ReuseMode.AbsoluteCompatibilityStandalone
                         && DonorPool.SameVolume(match.VolumeRoot, targetVol)
                         && Classification.IsSafeToHardlink(entry);
 
@@ -173,6 +176,8 @@ public static class Synthesizer
             plan.Items.Add(new PlanItem { Entry = entry, Action = PlanAction.MissingUnresolved, ProviderIssue = providerIssue });
         }
 
+        plan.CopyDiagnostics = StorageTopology.DescribeCopies(plan.Items, targetFull, forceCopy,
+            standalone: reuseMode == ReuseMode.AbsoluteCompatibilityStandalone);
         donorPool.FlushCache();
         return plan;
     }
@@ -202,25 +207,40 @@ public static class Synthesizer
         string? backupPath = existing && saveOptions?.BackupBeforeInPlaceUpgrade == true
             ? (await UserBackupManager.CreateAsync(instance, new BackupOptions(Trigger: BackupTrigger.PreUpgrade), progress, ct)).Path
             : null;
-        var writes = PlannedWrites(plan.Items);
+        var storage = new StorageTopology();
+        var preserved = new HashSet<PlanItem>();
+        if (!plan.IsTargetedRepair && existing)
+        {
+            foreach (var item in PlannedWrites(plan.Items))
+            {
+                ct.ThrowIfCancellationRequested();
+                if (item.Action == PlanAction.ReuseHardlink && !saves.Files.Contains(item.Entry.RelPath)
+                    && CanPreserveHardlink(item, instance.Root, markHardlinksReadOnly))
+                    preserved.Add(item);
+            }
+        }
+        var writes = PlannedWrites(plan.Items).Where(item => !preserved.Contains(item)).ToArray();
         var links = SnapshotLinkCandidates(writes, saves.Files);
+        bool keepRestorePoint = existing && createRestorePoint;
         await instance.PrepareAsync("合成/修复 WOP",
             writes.Select(i => i.Entry.RelPath).Concat(saves.Files).Append("wtsynth_state.json"),
             saves.Directories.Concat(RuntimeDirectories), links,
-            checked(plan.EstimatedDiskBytesNeeded + saves.WriteBytes), ct);
+            checked(plan.EstimatedDiskBytesNeeded + saves.WriteBytes), ct, TransactionDegree(storage, root, maxParallelism),
+            recordHashes: keepRestorePoint);
         try
         {
-            var decoded = await StageCompressedObjectsAsync(writes, provider, instance, progress, ct);
+            var decoded = await StageCompressedObjectsAsync(writes, provider, instance, progress, ct, maxParallelism, storage);
             instance.StartWriting();
             var result = await ExecutePlanAsync(plan, provider, instance, markHardlinksReadOnly, verifyExtractedSha256,
-                maxParallelism, progress, ct, decoded);
+                maxParallelism, progress, ct, decoded, storage, preserved);
             if (saveOptions != null && saveOptions.Mode != SaveInheritanceMode.None)
             {
+                instance.ForgetWrittenHashes(saves.Files);
                 result.SaveResult = await Task.Run(() => SaveInheritanceManager.ApplySaveInheritanceCore(saveSource,
                     instance.Root, saveOptions, saveTemplateAssembly, ct, instance), ct);
                 result.SaveResult.BackupDirectory = backupPath;
             }
-            result.RestorePointId = await instance.CommitAsync(existing && createRestorePoint, ct);
+            result.RestorePointId = await instance.CommitAsync(keepRestorePoint, ct);
             return result;
         }
         catch
@@ -235,8 +255,21 @@ public static class Synthesizer
     internal static PlanItem[] PlannedWrites(IEnumerable<PlanItem> items) =>
         items.Where(i => i.Action is PlanAction.ReuseHardlink or PlanAction.ReuseCopy or PlanAction.ExtractFromProvider).ToArray();
 
+    private static bool CanPreserveHardlink(PlanItem item, string root, bool readOnly)
+    {
+        string destination = InstancePaths.Resolve(root, item.Entry.RelPath);
+        if (!File.Exists(destination)) return false;
+        var target = SystemGuards.ReadFileStamp(destination);
+        var donor = SystemGuards.ReadFileStamp(item.DonorFullPath!);
+        return target is { } current && donor is { } source && current.SameFile(source)
+            && current.Size == (ulong)item.Entry.Size && current.ReadOnly == readOnly;
+    }
+
+    internal static int TransactionDegree(StorageTopology storage, string target, int requested) =>
+        requested > 0 ? requested : storage.ForPath(target).SeekPenalty == true ? 1 : 2;
+
     internal static PlanItem? PlanExtraction(RecipeFileEntry entry, PackedObjectEntry packed,
-        IEnumerable<DonorSourceInfo> sources, out string? issue)
+        IEnumerable<DonorSourceInfo> sources, out string? issue, Dictionary<PackDeltaBase, string?>? verifiedBases = null)
     {
         issue = null;
         string? basePath = null;
@@ -244,7 +277,11 @@ public static class Synthesizer
             issue = $"{entry.RelPath}：补丁对象大小与配方不一致。";
         else if (packed.DeltaBase is { } basis)
         {
-            basePath = WtPackCompression.FindVerifiedBase(basis, sources);
+            if (verifiedBases == null || !verifiedBases.TryGetValue(basis, out basePath))
+            {
+                basePath = WtPackCompression.FindVerifiedBase(basis, sources);
+                if (verifiedBases != null) verifiedBases[basis] = basePath;
+            }
             if (basePath == null)
                 issue = $"{entry.RelPath}：缺少匹配的差分基准 {basis.RelPath}（SHA-256 {basis.Sha256}）。";
         }
@@ -262,7 +299,7 @@ public static class Synthesizer
 
     internal static async Task<Dictionary<PlanItem, string>> StageCompressedObjectsAsync(
         IEnumerable<PlanItem> items, IObjectProvider provider, InstanceTransaction instance,
-        IProgress<ProgressUpdate>? progress, CancellationToken ct)
+        IProgress<ProgressUpdate>? progress, CancellationToken ct, int maxParallelism, StorageTopology storage)
     {
         var staged = new Dictionary<PlanItem, string>();
         if (provider is not WtPackReader reader) return staged;
@@ -270,20 +307,45 @@ public static class Synthesizer
             && reader.TryGetObjectInfo(item.Entry.Sha256, out var packed) && packed!.RequiresV3).ToArray();
         long total = advanced.Sum(item => item.Entry.Size);
         long bytes = 0;
+        int done = 0;
+        int degree = Math.Min(TransactionDegree(storage, instance.Root, maxParallelism), 4);
+        if (maxParallelism == 0 && storage.ForPath(reader.PackagePath).SeekPenalty == true) degree = 1;
+        var decoded = new System.Collections.Concurrent.ConcurrentDictionary<PlanItem, string>();
         // Finish decoding before any rename can replace an old file required by a later object.
-        foreach (var item in advanced)
+        await Parallel.ForEachAsync(InPackOrder(advanced, reader, staged),
+            new ParallelOptions { MaxDegreeOfParallelism = degree, CancellationToken = ct }, async (item, token) =>
         {
-            ct.ThrowIfCancellationRequested();
             string file = instance.WorkFile();
-            await Task.Run(() => reader.ExtractObjectToFileAsync(item.Entry.Sha256, file, true, item.DeltaBasePath, ct), ct);
+            await reader.ExtractObjectToFileAsync(item.Entry.Sha256, file, true, item.DeltaBasePath, token);
             if (new FileInfo(file).Length != item.Entry.Size)
                 throw new InvalidDataException($"Decoded object size differs from recipe: {item.Entry.RelPath}");
-            staged.Add(item, file);
-            bytes += item.Entry.Size;
-            progress?.Report(new ProgressUpdate("pack_decode", staged.Count, advanced.Length, bytes, total, item.Entry.RelPath));
-        }
-        ct.ThrowIfCancellationRequested();
-        return staged;
+            decoded[item] = file;
+            int completed = Interlocked.Increment(ref done);
+            long completedBytes = Interlocked.Add(ref bytes, item.Entry.Size);
+            progress?.Report(new ProgressUpdate("pack_decode", completed, advanced.Length, completedBytes, total, item.Entry.RelPath));
+        });
+        return new Dictionary<PlanItem, string>(decoded);
+    }
+
+    // Keep non-extraction work in its original slots and favor nearby payloads within each window.
+    private static IEnumerable<PlanItem> InPackOrder(IEnumerable<PlanItem> items, IObjectProvider provider,
+        IReadOnlyDictionary<PlanItem, string> staged)
+    {
+        if (provider is not WtPackReader reader) return items;
+        return items.Chunk(128).SelectMany(batch =>
+        {
+            var objects = new List<(int Index, long Offset)>();
+            for (int i = 0; i < batch.Length; i++)
+            {
+                var item = batch[i];
+                if (item.Action == PlanAction.ExtractFromProvider && !staged.ContainsKey(item)
+                    && reader.TryGetObjectInfo(item.Entry.Sha256, out var packed))
+                    objects.Add((i, packed!.Offset));
+            }
+            var sorted = objects.OrderBy(entry => entry.Offset).Select(entry => batch[entry.Index]).ToArray();
+            for (int i = 0; i < objects.Count; i++) batch[objects[i].Index] = sorted[i];
+            return batch;
+        });
     }
 
     internal static HashSet<string> SnapshotLinkCandidates(IEnumerable<PlanItem> writes, ISet<string> saveWrites) =>
@@ -314,7 +376,8 @@ public static class Synthesizer
 
     internal static async Task<SynthesisResult> ExecutePlanAsync(SynthesisPlan plan, IObjectProvider provider,
         InstanceTransaction instance, bool markHardlinksReadOnly, bool verifyExtractedSha256, int maxParallelism,
-        IProgress<ProgressUpdate>? progress, CancellationToken ct, IReadOnlyDictionary<PlanItem, string> decoded)
+        IProgress<ProgressUpdate>? progress, CancellationToken ct, IReadOnlyDictionary<PlanItem, string> decoded,
+        StorageTopology storage, IReadOnlySet<PlanItem>? preserved = null)
     {
         string targetNorm = instance.Root;
         var sw = System.Diagnostics.Stopwatch.StartNew();
@@ -336,9 +399,38 @@ public static class Synthesizer
         int loggedHardlinkFail = 0;
 
         int degree = maxParallelism > 0 ? maxParallelism : Math.Clamp(Environment.ProcessorCount, 4, 8);
+        var targetDevice = storage.ForPath(targetNorm);
+        using var ioSlots = new SemaphoreSlim(maxParallelism == 0 && targetDevice.SeekPenalty == true ? 1 : degree);
+        int localDegree = targetDevice.SeekPenalty == false ? 4 : 2;
+        using var localCopies = new SemaphoreSlim(maxParallelism == 0 ? Math.Min(degree, localDegree) : degree);
+        using var rotationalCopies = new SemaphoreSlim(maxParallelism == 0 ? 1 : degree);
+        bool slowProvider = maxParallelism == 0 && provider is WtPackReader pack
+            && storage.ForPath(pack.PackagePath).SeekPenalty == true;
+        using var packReaders = new SemaphoreSlim(slowProvider ? 1 : degree);
+        async Task CopyAndInstallAsync(PlanItem item, string staged, string destination, CancellationToken token)
+        {
+            string source = item.DonorFullPath!;
+            bool local = storage.ShareDisk(source, targetNorm);
+            var sourceDevice = storage.ForPath(source);
+            bool overlap = !local && targetDevice.Disks.Length > 0 && sourceDevice.Disks.Length > 0;
+            var copySlots = sourceDevice.SeekPenalty == true ? rotationalCopies : local ? localCopies : null;
+            if (copySlots != null) await copySlots.WaitAsync(token);
+            try
+            {
+                await ioSlots.WaitAsync(token);
+                try
+                {
+                    string? hash = await CopyFileAsync(source, staged, instance.RecordHashes, overlap, token);
+                    instance.InstallFile(staged, destination, item.Entry.RelPath, hash);
+                    Interlocked.Increment(ref copied);
+                }
+                finally { ioSlots.Release(); }
+            }
+            finally { copySlots?.Release(); }
+        }
 
         await Parallel.ForEachAsync(
-            plan.Items,
+            InPackOrder(plan.Items, provider, decoded),
             new ParallelOptions { MaxDegreeOfParallelism = degree, CancellationToken = ct },
             async (item, token) =>
             {
@@ -355,6 +447,12 @@ public static class Synthesizer
                         break;
 
                     case PlanAction.ReuseHardlink:
+                        if (preserved?.Contains(item) == true)
+                        {
+                            if (!CanPreserveHardlink(item, targetNorm, markHardlinksReadOnly))
+                                throw new IOException($"The existing hard link changed during synthesis: {item.Entry.RelPath}");
+                            break;
+                        }
                         string link = instance.WorkFile();
                         if (SystemGuards.TryCreateHardLink(link, item.DonorFullPath!, out int hlErr))
                         {
@@ -363,6 +461,7 @@ public static class Synthesizer
                                 try { File.SetAttributes(link, File.GetAttributes(link) | FileAttributes.ReadOnly); } catch { }
                             }
                             Interlocked.Increment(ref hardlinked);
+                            instance.InstallFile(link, destPath, item.Entry.RelPath, null);
                         }
                         else
                         {
@@ -371,26 +470,32 @@ public static class Synthesizer
                                 Console.Error.WriteLine($"[warn] CreateHardLinkW failed (Win32 error {hlErr}) for {item.Entry.RelPath}; falling back to copy.");
                             }
                             // Fallback to copy if NTFS hardlink fails (e.g. non-NTFS FS or 1024-link limit)
-                            await CopyFileAsync(item.DonorFullPath!, link, token);
-                            Interlocked.Increment(ref copied);
+                            FileSystemHelper.EnsureSufficientDiskSpace(targetNorm, item.Entry.Size, "合成复制");
+                            await CopyAndInstallAsync(item, link, destPath, token);
                         }
-                        InstancePaths.Replace(link, destPath);
                         break;
 
                     case PlanAction.ReuseCopy:
                         string copy = instance.WorkFile();
-                        await CopyFileAsync(item.DonorFullPath!, copy, token);
-                        InstancePaths.Replace(copy, destPath);
-                        Interlocked.Increment(ref copied);
+                        await CopyAndInstallAsync(item, copy, destPath, token);
                         break;
 
                     case PlanAction.ExtractFromProvider:
-                        if (!decoded.TryGetValue(item, out string? extractedFile))
+                        bool preverified = decoded.TryGetValue(item, out string? extractedFile);
+                        if (!preverified)
                         {
                             extractedFile = instance.WorkFile();
-                            await provider.ExtractObjectToFileAsync(item.Entry.Sha256, extractedFile, verifyExtractedSha256, token);
+                            await packReaders.WaitAsync(token);
+                            try
+                            {
+                                await ioSlots.WaitAsync(token);
+                                try { await provider.ExtractObjectToFileAsync(item.Entry.Sha256, extractedFile, verifyExtractedSha256, token); }
+                                finally { ioSlots.Release(); }
+                            }
+                            finally { packReaders.Release(); }
                         }
-                        InstancePaths.Replace(extractedFile, destPath);
+                        instance.InstallFile(extractedFile!, destPath, item.Entry.RelPath,
+                            preverified || (provider is WtPackReader && verifyExtractedSha256) ? item.Entry.Sha256 : null);
                         Interlocked.Increment(ref extracted);
                         break;
                 }
@@ -414,6 +519,7 @@ public static class Synthesizer
             ExtractedCount = extracted,
             SkippedOptionalCount = skippedOpt,
             PreservedUserInitCount = keptUser,
+            PreservedHardlinkCount = preserved?.Count ?? 0,
             ElapsedSeconds = Math.Round(sw.Elapsed.TotalSeconds, 2)
         };
 
@@ -436,12 +542,16 @@ public static class Synthesizer
         return result;
     }
 
-    private static async Task CopyFileAsync(string src, string dst, CancellationToken ct)
+    private static async Task<string?> CopyFileAsync(string src, string dst, bool hash, bool overlap, CancellationToken ct)
     {
-        await using var source = new FileStream(src, FileMode.Open, FileAccess.Read, FileShare.Read,
-            1024 * 1024, FileOptions.Asynchronous | FileOptions.SequentialScan);
-        await using var destination = new FileStream(dst, FileMode.CreateNew, FileAccess.Write, FileShare.None,
-            1024 * 1024, FileOptions.Asynchronous);
-        await source.CopyToAsync(destination, 1024 * 1024, ct);
+        await using var source = InstancePaths.OpenSequentialRead(src);
+        long size = source.Length;
+        await using var destination = new FileStream(dst, new FileStreamOptions
+        {
+            Mode = FileMode.CreateNew, Access = FileAccess.Write, Share = FileShare.None,
+            BufferSize = 1, Options = FileOptions.Asynchronous,
+            PreallocationSize = size >= 1024 * 1024 ? size : 0
+        });
+        return await InstancePaths.TransferAsync(source, destination, size, hash, overlap, ct);
     }
 }

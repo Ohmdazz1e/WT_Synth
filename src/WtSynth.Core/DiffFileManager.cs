@@ -55,6 +55,7 @@ public sealed class DiffScanResult
 
     // Optional cached recipes from scanning so subsequent build doesn't need to re-hash unchanged dirs
     public List<(RecipeDocument Recipe, string GoldenDir)>? CachedOnlineSources { get; set; }
+    public IReadOnlyList<DonorPool>? CachedReferenceDonors { get; set; }
     public RecipeDocument? CachedDeltaSourceRecipe { get; set; }
     public RecipeDocument? CachedDeltaTargetRecipe { get; set; }
 }
@@ -460,7 +461,8 @@ public static class DiffFileManager
             Items = items,
             UnchangedOrMatchedCount = matchedCount,
             UnchangedOrMatchedBytes = matchedBytes,
-            CachedOnlineSources = wopSources
+            CachedOnlineSources = wopSources,
+            CachedReferenceDonors = onlinePools
         };
     }
 
