@@ -57,6 +57,8 @@ internal static partial class Program
             (nameof(OfflineDecalCacheBundled), OfflineDecalCacheBundled),
             (nameof(V3SegmentedUiAndSound), V3SegmentedUiAndSound),
             (nameof(IgnoreBackupStorage), IgnoreBackupStorage),
+            (nameof(SignedUpdateDownload), SignedUpdateDownload),
+            (nameof(RejectInvalidUpdate), RejectInvalidUpdate),
             (nameof(LocalizationCatalogParity), LocalizationCatalogParity),
             (nameof(ExternalLocalePackInterface), ExternalLocalePackInterface),
             (nameof(LocalizationCoreDualCultureSmoke), LocalizationCoreDualCultureSmoke)

@@ -994,7 +994,7 @@
                     <ListBox x:Name="LoadedRecipesListBox" FontSize="13" ScrollViewer.HorizontalScrollBarVisibility="Auto"/>
                 </GroupBox>
             </TabItem>
-            <TabItem Style="{StaticResource WorkspaceNavItem}" Header="{loc:Tr gui.tab.about.header}" Tag="&#xE946;" ToolTip="{loc:Tr gui.tab.about.tooltip}">
+            <TabItem x:Name="AboutTab" Style="{StaticResource WorkspaceNavItem}" Header="{loc:Tr gui.tab.about.header}" Tag="&#xE946;" ToolTip="{loc:Tr gui.tab.about.tooltip}">
                 <ScrollViewer VerticalScrollBarVisibility="Auto">
                     <StackPanel Margin="0,0,6,0">
                         <Border Background="White" BorderBrush="#CBD5E1" BorderThickness="1" CornerRadius="8" Padding="20,16" Margin="0,0,0,14">
@@ -1019,7 +1019,10 @@
                                     <TextBlock Grid.Row="0" Grid.Column="1" Text="{loc:Tr gui.about.value.name}" Foreground="#0F172A" FontWeight="SemiBold" Margin="0,0,0,10" VerticalAlignment="Center"/>
 
                                     <TextBlock Grid.Row="1" Grid.Column="0" Text="{loc:Tr gui.about.label.version}" Foreground="#64748B" Margin="0,0,12,10" VerticalAlignment="Center"/>
-                                    <TextBlock Grid.Row="1" Grid.Column="1" x:Name="AboutVersionText" Foreground="#0F172A" FontWeight="SemiBold" Margin="0,0,0,10" VerticalAlignment="Center"/>
+                                    <WrapPanel Grid.Row="1" Grid.Column="1" Margin="0,0,0,10">
+                                        <TextBlock x:Name="AboutVersionText" Foreground="#0F172A" FontWeight="SemiBold" Margin="0,0,10,0" VerticalAlignment="Center"/>
+                                        <Button x:Name="CheckUpdateBtn" Content="{loc:Tr gui.update.check}" Click="OnCheckUpdateClick"/>
+                                    </WrapPanel>
 
                                     <TextBlock Grid.Row="2" Grid.Column="0" Text="{loc:Tr gui.about.label.developer}" Foreground="#64748B" Margin="0,0,12,10" VerticalAlignment="Center"/>
                                     <TextBlock Grid.Row="2" Grid.Column="1" Text="{loc:Tr gui.about.value.developer}" Foreground="#0F172A" FontWeight="SemiBold" Margin="0,0,0,10" VerticalAlignment="Center"/>
@@ -1056,6 +1059,24 @@
                                 </Grid>
                             </StackPanel>
                         </Border>
+
+                        <GroupBox Header="{loc:Tr gui.update.heading}" Margin="0,0,0,14">
+                            <StackPanel>
+                                <CheckBox x:Name="AutoUpdateCheckBox" Content="{loc:Tr gui.update.auto_check}" Click="OnAutoUpdateCheckClick" Margin="0,0,0,8"/>
+                                <TextBlock x:Name="UpdateStatusText" TextWrapping="Wrap" AutomationProperties.LiveSetting="Polite"/>
+                                <ScrollViewer x:Name="UpdateNotesScroll" MaxHeight="150" VerticalScrollBarVisibility="Auto" Visibility="Collapsed" Margin="0,6,0,0">
+                                    <TextBlock x:Name="UpdateNotesText" TextWrapping="Wrap" Foreground="{StaticResource MutedBrush}"/>
+                                </ScrollViewer>
+                                <ProgressBar x:Name="UpdateProgress" Height="5" Margin="0,8,0,2" Visibility="Collapsed"
+                                             AutomationProperties.Name="{loc:Tr gui.update.download}"/>
+                                <WrapPanel Margin="0,8,0,0">
+                                    <Button x:Name="DownloadUpdateBtn" Content="{loc:Tr gui.update.download}" Click="OnDownloadUpdateClick" Visibility="Collapsed" Margin="0,0,6,0"/>
+                                    <Button x:Name="CancelUpdateBtn" Content="{loc:Tr gui.update.cancel_download}" Click="OnCancelUpdateClick" Visibility="Collapsed" Margin="0,0,6,0"/>
+                                    <Button x:Name="RestartUpdateBtn" Content="{loc:Tr gui.update.restart}" Click="OnRestartUpdateClick" Visibility="Collapsed" Margin="0,0,6,0"/>
+                                    <Button Content="{loc:Tr gui.update.open_releases}" Click="OnOpenUpdateReleasesClick" Margin="0"/>
+                                </WrapPanel>
+                            </StackPanel>
+                        </GroupBox>
 
                         <!-- Highlights & Usage Notice Card -->
                         <Border Background="#F8FAFC" BorderBrush="#E2E8F0" BorderThickness="1" CornerRadius="8" Padding="20,16" Margin="0,0,0,14">
@@ -1108,6 +1129,7 @@
                     <DockPanel>
                         <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center" Margin="12,0,0,0">
                             <TextBlock x:Name="ElapsedLabel" VerticalAlignment="Center" Foreground="{StaticResource MutedBrush}" Margin="0,0,6,0"/>
+                            <Button x:Name="UpdateNoticeBtn" Content="{loc:Tr gui.update.available_notice}" Click="OnUpdateNoticeClick" Visibility="Collapsed" Padding="10,4"/>
                             <Button x:Name="ActivityLogBtn" Content="{loc:Tr gui.main.btn.activity_log}" Click="OnToggleActivityLog" Padding="10,4"/>
                             <Button x:Name="CancelBtn" Content="{loc:Tr gui.main.btn.cancel_task}" Click="OnCancelClick" IsEnabled="False"
                                     Visibility="Collapsed" Padding="10,4"/>

@@ -7,6 +7,7 @@
   </PropertyGroup>
   <ItemGroup>
     <ProjectReference Include="../../src/WtSynth.Core/WtSynth.Core.csproj" />
+    <Compile Include="../../src/WtSynth.Gui/Services/UpdateFeed.cs" Link="UpdateFeed.cs" />
     <EmbeddedResource Include="../../save_templates/starter_empty.zip" />
   </ItemGroup>
 </Project>

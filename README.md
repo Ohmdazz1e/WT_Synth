@@ -144,6 +144,16 @@ wt-synth export-locale --out ja-JP.json --from en-US --code ja-JP
 ```
 - **外部语言包加载目录**：`<程序目录>/locales/*.json`、`%LocalAppData%\WtSynth\locales\*.json` 以及 `WTSYNTH_LOCALE_DIR`。
 
+## 更新 WtSynth 桌面程序
+
+在「关于」页点击「检查更新」，即可查看最新稳定版的版本号、下载大小和更新说明。下载完成后，点击「重启并更新」。应用会验证发布签名和下载文件的 SHA-256，然后在原位置替换 EXE。也可以关闭「启动时检查更新」，或从官方下载页手动下载。如果当前版本没有更新入口，需要先从官方下载页手动升级一次。
+
+### 发布带在线更新的版本
+
+1. 生成一对至少 2048 位的 RSA 签名密钥。在 GitHub 仓库的 Actions 设置中，将 Base64 编码的 SPKI DER 公钥存为变量 `WTSYNTH_UPDATE_PUBLIC_KEY`，将对应的 Base64 编码 PKCS#8 DER 私钥存为 Secret `WTSYNTH_UPDATE_SIGNING_KEY`。私钥只用于签发 Release 更新清单。后续版本沿用同一对密钥，已发布的程序内置公钥用于验证签名。
+2. 更新 GUI 和 CLI 的项目版本以及文件版本。文件版本使用四段数字，第四段对应修订号，例如 `1.2.3.0` 对应 `1.2.3`，`1.2.3.2` 对应 `1.2.3-r2`。
+3. 给待发布提交创建正式标签，例如 `WT_Synth_V1.2.3`，用标签说明填写更新内容。推送标签后，工作流运行测试、构建产物、签发 `wtsynth-update.json` 并上传到草稿 Release。全部附件上传成功后，工作流将其发布为最新稳定版。
+
 ## 运行自动化测试与重新编译单文件 EXE
 
 ```powershell

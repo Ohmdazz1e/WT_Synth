@@ -155,6 +155,7 @@ public partial class MainWindow
         if (CopyGitHubBtn != null)
             CopyGitHubBtn.Content = L.T("gui.about.btn.copy_link");
 
+        RefreshUpdateControls();
         UpdateHardlinkHint();
         RefreshQuickCompatibilityBanner();
         if (PackReuseModeCombo != null)

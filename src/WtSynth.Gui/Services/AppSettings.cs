@@ -1,4 +1,5 @@
 using System.IO;
+using System.Security.Cryptography;
 using System.Text;
 using System.Text.Encodings.Web;
 using System.Text.Json;
@@ -18,6 +19,12 @@ internal sealed class AppSettings
 
     [JsonPropertyName("language")]
     public string Language { get; set; } = WtSynthLocalization.AutoLanguageCode;
+
+    [JsonPropertyName("checkForUpdatesOnStartup")]
+    public bool CheckForUpdatesOnStartup { get; set; } = true;
+
+    [JsonPropertyName("lastUpdateCheckUtc")]
+    public DateTimeOffset? LastUpdateCheckUtc { get; set; }
 
     public static string SettingsPath => Path.Combine(
         Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
@@ -42,19 +49,48 @@ internal sealed class AppSettings
         }
     }
 
-    public void Save()
+    public static bool Update(Func<AppSettings, bool> change)
     {
+        string path = SettingsPath;
+        string key = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(path.ToUpperInvariant())));
+        string? temporary = null;
         try
         {
-            string path = SettingsPath;
-            string? dir = Path.GetDirectoryName(path);
-            if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
-            string json = JsonSerializer.Serialize(this, JsonOptions);
-            File.WriteAllText(path, json + Environment.NewLine, new UTF8Encoding(encoderShouldEmitUTF8Identifier: false));
+            using var mutex = new Mutex(false, $@"Local\WtSynth.Settings.{key}");
+            try
+            {
+                if (!mutex.WaitOne(TimeSpan.FromSeconds(1))) return false;
+            }
+            catch (AbandonedMutexException) { }
+            try
+            {
+                var settings = Load();
+                if (!change(settings)) return false;
+                Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+                temporary = $"{path}.{Guid.NewGuid():N}.tmp";
+                string json = JsonSerializer.Serialize(settings, JsonOptions);
+                File.WriteAllText(temporary, json + Environment.NewLine, new UTF8Encoding(encoderShouldEmitUTF8Identifier: false));
+                File.Move(temporary, path, overwrite: true);
+                temporary = null;
+                return true;
+            }
+            finally
+            {
+                mutex.ReleaseMutex();
+            }
         }
         catch
         {
-            // Never block UI on settings write failure (e.g. read-only profile).
+            return false;
+        }
+        finally
+        {
+            if (temporary != null)
+            {
+                try { File.Delete(temporary); }
+                catch (IOException) { }
+                catch (UnauthorizedAccessException) { }
+            }
         }
     }
 }

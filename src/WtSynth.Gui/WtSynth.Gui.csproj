@@ -21,6 +21,7 @@
   </PropertyGroup>
   <ItemGroup>
     <ProjectReference Include="..\WtSynth.Core\WtSynth.Core.csproj" />
+    <AssemblyMetadata Include="WtSynthUpdatePublicKey" Value="$(WtSynthUpdatePublicKey)" Condition="'$(WtSynthUpdatePublicKey)' != ''" />
     <Resource Include="Assets\WtSynth.ico" />
     <EmbeddedResource Include="Localization\*.json" WithCulture="false" />
   </ItemGroup>

@@ -17,6 +17,8 @@ jobs:
   build:
     name: Build Windows x64 (GUI + CLI)
     runs-on: windows-latest
+    env:
+      WtSynthUpdatePublicKey: ${{ vars.WTSYNTH_UPDATE_PUBLIC_KEY }}
 
     steps:
       - name: Checkout repository
@@ -87,3 +89,49 @@ jobs:
             artifacts/release/SHA256SUMS.txt
             artifacts/release/THIRD-PARTY-NOTICES.txt
           if-no-files-found: error
+
+  release:
+    name: Publish signed stable release
+    if: github.ref_type == 'tag'
+    needs: build
+    runs-on: windows-latest
+    permissions:
+      contents: write
+    env:
+      WtSynthUpdatePublicKey: ${{ vars.WTSYNTH_UPDATE_PUBLIC_KEY }}
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: WtSynth-win-x64
+          path: artifacts/release
+
+      - name: Sign the update manifest
+        shell: pwsh
+        env:
+          WTSYNTH_UPDATE_SIGNING_KEY: ${{ secrets.WTSYNTH_UPDATE_SIGNING_KEY }}
+        run: |
+          $tag = $env:GITHUB_REF_NAME
+          $notes = (git for-each-ref --format='%(contents)' "refs/tags/$tag") -join "`n"
+          ./.github/scripts/New-UpdateManifest.ps1 -Executable artifacts/release/WtSynth.exe -Tag $tag -Output artifacts/release/wtsynth-update.json -Notes $notes
+          [System.IO.File]::WriteAllText((Join-Path $PWD 'release-notes.md'), $notes)
+
+      - name: Upload the draft and publish it
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $tag = $env:GITHUB_REF_NAME
+          $PSNativeCommandUseErrorActionPreference = $false
+          $draft = gh release view $tag --repo $env:GITHUB_REPOSITORY --json isDraft --jq '.isDraft' 2>$null
+          $exists = $LASTEXITCODE -eq 0
+          $PSNativeCommandUseErrorActionPreference = $true
+          if ($exists -and $draft -ne 'true') { throw "Release $tag is already published." }
+          if (-not $exists) {
+            gh release create $tag --repo $env:GITHUB_REPOSITORY --draft --verify-tag --title "WtSynth $tag" --notes-file release-notes.md
+          }
+          $assets = (Get-ChildItem -LiteralPath artifacts/release -File).FullName
+          gh release upload $tag @assets --repo $env:GITHUB_REPOSITORY --clobber
+          gh release edit $tag --repo $env:GITHUB_REPOSITORY --draft=false --latest

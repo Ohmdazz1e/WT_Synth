@@ -117,6 +117,7 @@ public partial class MainWindow : Window
         Title = $"{L.T("gui.main.window_title_base")} · {AboutVersionText.Text}";
         AboutRuntimeText.Text = L.F("gui.mw.about.runtime_fmt", RuntimeInformation.FrameworkDescription, RuntimeInformation.ProcessArchitecture);
         InitializeLanguageControls();
+        InitializeUpdateControls();
         DonorListBox.ItemsSource = _donors;
         PackWopListBox.ItemsSource = _packWops;
         PackReferenceListBox.ItemsSource = _packReferences;
@@ -3335,6 +3336,7 @@ public partial class MainWindow : Window
         _operationName = name;
         _operationResult = L.T("gui.common.done");
         MainTabs.IsEnabled = false;
+        RefreshUpdateControls();
         CancelBtn.Visibility = Visibility.Visible;
         CancelBtn.IsEnabled = true;
         MainProgressBar.Value = 0;
@@ -3385,6 +3387,7 @@ public partial class MainWindow : Window
         _cts?.Dispose();
         _cts = null;
         MainTabs.IsEnabled = true;
+        RefreshUpdateControls();
         CancelBtn.Visibility = Visibility.Collapsed;
         CancelBtn.IsEnabled = false;
         MainProgressBar.IsIndeterminate = false;

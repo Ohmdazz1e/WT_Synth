@@ -50,9 +50,11 @@ public sealed class LocalizationManager : INotifyPropertyChanged
         WtSynthLocalization.SetLanguage(languageCode);
         if (persist)
         {
-            var settings = AppSettings.Load();
-            settings.Language = WtSynthLocalization.RequestedLanguage;
-            settings.Save();
+            AppSettings.Update(settings =>
+            {
+                settings.Language = WtSynthLocalization.RequestedLanguage;
+                return true;
+            });
         }
     }
 
