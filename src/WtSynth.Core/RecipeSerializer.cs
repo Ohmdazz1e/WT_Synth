@@ -35,7 +35,7 @@ public static class RecipeSerializer
         br.Write(raw, 0, raw.Length);
     }
 
-    internal static bool IsStandaloneRecipePath(string path) =>
+    public static bool IsStandaloneRecipePath(string path) =>
         path.EndsWith(".wtrecipe.br", StringComparison.OrdinalIgnoreCase)
         || path.EndsWith(".wtrecipe.json", StringComparison.OrdinalIgnoreCase);
 
@@ -48,7 +48,7 @@ public static class RecipeSerializer
         CancellationToken ct = default)
     {
         if (!outputPath.EndsWith(".wtrecipe.br", StringComparison.OrdinalIgnoreCase))
-            throw new ArgumentException("请将对比清单保存为 .wtrecipe.br 文件。", nameof(outputPath));
+            throw new ArgumentException(L.T("core.err.manifest_ext_required"), nameof(outputPath));
 
         string fullPath = Path.GetFullPath(outputPath);
         var recipe = await IngestOfflineDirectoryAsync(
@@ -56,8 +56,48 @@ public static class RecipeSerializer
             maxParallelism: maxParallelism, progress: progress, ct: ct).ConfigureAwait(false);
         recipe.SourceDescription = null;
         recipe.Metadata.Clear();
-        ValidateComparisonManifest(recipe);
+        SaveComparisonManifest(recipe, fullPath, ct);
+        return recipe;
+    }
 
+    public static async Task<RecipeDocument> ExportPackReferenceManifestAsync(
+        string sourceDirectory,
+        string outputPath,
+        int maxParallelism = 0,
+        IProgress<ProgressUpdate>? progress = null,
+        CancellationToken ct = default)
+    {
+        string root = Path.GetFullPath(sourceDirectory);
+        if (Directory.Exists(Path.Combine(root, "client")))
+            return await ExportComparisonManifestAsync(root, outputPath, maxParallelism: maxParallelism,
+                progress: progress, ct: ct).ConfigureAwait(false);
+
+        if (!outputPath.EndsWith(".wtrecipe.br", StringComparison.OrdinalIgnoreCase))
+            throw new ArgumentException(L.T("core.err.manifest_ext_required"), nameof(outputPath));
+
+        var donorFiles = new List<(string WopRelPath, string FullPath, long Size, long MtimeTicks)>();
+        DonorPool.EnumerateOnlineDonor(root, root, donorFiles);
+        var candidates = donorFiles
+            .Where(file => !IsStandaloneRecipePath(file.WopRelPath)
+                && !Classification.ShouldExcludeDuringIngest(file.WopRelPath))
+            .Select(file => (file.WopRelPath, file.FullPath, file.Size))
+            .ToList();
+        string version = DonorPool.DetectClientVersion(root) ?? "unknown";
+        var recipe = new RecipeDocument
+        {
+            RecipeId = $"online_{version}",
+            WopVersion = $"{L.T("core.compat.client.kind_online")} {version}",
+            EngineVersion = version,
+            GeneratedAtUtc = DateTime.UtcNow.ToString("O"),
+            Files = await HashRecipeFilesAsync(candidates, maxParallelism, progress, ct).ConfigureAwait(false)
+        };
+        SaveComparisonManifest(recipe, Path.GetFullPath(outputPath), ct);
+        return recipe;
+    }
+
+    private static void SaveComparisonManifest(RecipeDocument recipe, string fullPath, CancellationToken ct)
+    {
+        ValidateComparisonManifest(recipe);
         string tempPath = Path.Combine(Path.GetDirectoryName(fullPath)!, $".{Guid.NewGuid():N}.wtrecipe.br");
         try
         {
@@ -71,7 +111,6 @@ public static class RecipeSerializer
             if (File.Exists(tempPath)) File.Delete(tempPath);
         }
 
-        return recipe;
     }
 
     internal static RecipeDocument LoadComparisonManifest(string path)
@@ -85,7 +124,7 @@ public static class RecipeSerializer
     {
         if (recipe.SchemaVersion != 1 || recipe.Files is not { Count: > 0 }
             || string.IsNullOrWhiteSpace(recipe.RecipeId) || string.IsNullOrWhiteSpace(recipe.WopVersion))
-            throw new InvalidDataException("源版本清单必须包含版本信息和完整的文件记录。");
+            throw new InvalidDataException(L.T("core.err.manifest_missing_fields"));
 
         var paths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var invalidFileNameChars = Path.GetInvalidFileNameChars();
@@ -93,15 +132,15 @@ public static class RecipeSerializer
         {
             if (file == null || string.IsNullOrWhiteSpace(file.RelPath) || file.Size < 0
                 || file.Sha256 is not { Length: 64 } || !file.Sha256.All(char.IsAsciiHexDigit))
-                throw new InvalidDataException("源版本清单包含无效的路径、文件大小或 SHA-256。");
+                throw new InvalidDataException(L.T("core.err.manifest_invalid_entries"));
 
             if (file.RelPath.Contains('\\') || file.RelPath.Contains(':')
                 || file.RelPath.Split('/').Any(part => part.Length == 0 || part.EndsWith('.') || part.EndsWith(' ')
                     || part.IndexOfAny(invalidFileNameChars) >= 0))
-                throw new InvalidDataException($"源版本清单包含无效的相对路径：{file.RelPath}");
+                throw new InvalidDataException(L.F("core.err.manifest_invalid_relpath", file.RelPath));
 
             if (!paths.Add(file.RelPath))
-                throw new InvalidDataException($"源版本清单包含重复路径：{file.RelPath}");
+                throw new InvalidDataException(L.F("core.err.manifest_duplicate_path", file.RelPath));
         }
     }
 
@@ -122,19 +161,19 @@ public static class RecipeSerializer
             using var reader = WtPackReader.Open(path, password);
             var list = reader.GetEmbeddedRecipes();
             if (list.Count == 0)
-                throw new InvalidDataException($"Package contains no embedded recipe: {path}");
+                throw new InvalidDataException(L.F("core.err.pack_no_recipe", path));
             return list[0];
         }
         string json = File.ReadAllText(path, Encoding.UTF8);
         return JsonSerializer.Deserialize<RecipeDocument>(json, JsonOptions)
-            ?? throw new InvalidDataException($"Failed to parse recipe JSON: {path}");
+            ?? throw new InvalidDataException(L.F("core.err.recipe_json_parse", path));
     }
 
     public static RecipeDocument LoadCompressedStream(Stream stream)
     {
         using var br = new BrotliStream(stream, CompressionMode.Decompress, leaveOpen: true);
         return JsonSerializer.Deserialize<RecipeDocument>(br, CompactJsonOptions)
-            ?? throw new InvalidDataException("Failed to deserialize compressed recipe.");
+            ?? throw new InvalidDataException(L.T("core.err.recipe_br_parse"));
     }
 
     /// <summary>Loads any .wtrecipe.br embedded as resources in an assembly (e.g. WtSynth.Gui).</summary>
@@ -211,7 +250,7 @@ public static class RecipeSerializer
     {
         string root = Path.GetFullPath(wopRootDir);
         if (!Directory.Exists(Path.Combine(root, "client")))
-            throw new DirectoryNotFoundException($"WOP client/ folder not found inside: {root}");
+            throw new DirectoryNotFoundException(L.F("core.err.wop_client_missing", root));
 
         string engineVer = "unknown";
         string wopVer = wopVersionOverride ?? "0.9.5";
@@ -240,6 +279,29 @@ public static class RecipeSerializer
         // Enumerate candidate files cleanly
         var candidates = new List<(string RelPosix, string FullPath, long Size)>();
         EnumerateWopFiles(root, root, includePersonalSaves, candidates);
+
+        string cleanSlug = wopVer.StartsWith("WOP ", StringComparison.OrdinalIgnoreCase)
+            ? wopVer[4..].Trim().Replace(' ', '_').ToLowerInvariant()
+            : wopVer.Replace(' ', '_').ToLowerInvariant();
+        return new RecipeDocument
+        {
+            SchemaVersion = 1,
+            RecipeId = $"wop_{cleanSlug}_{engineVer}",
+            WopVersion = wopVer,
+            EngineVersion = engineVer,
+            GeneratedAtUtc = DateTime.UtcNow.ToString("O"),
+            SourceDescription = $"Ingested from {Path.GetFileName(root)}",
+            Metadata = metadata,
+            Files = await HashRecipeFilesAsync(candidates, maxParallelism, progress, ct).ConfigureAwait(false)
+        };
+    }
+
+    private static async Task<List<RecipeFileEntry>> HashRecipeFilesAsync(
+        List<(string RelPosix, string FullPath, long Size)> candidates,
+        int maxParallelism,
+        IProgress<ProgressUpdate>? progress,
+        CancellationToken ct)
+    {
         candidates.Sort((a, b) => StringComparer.OrdinalIgnoreCase.Compare(a.RelPosix, b.RelPosix));
 
         long totalBytes = candidates.Sum(c => c.Size);
@@ -277,21 +339,7 @@ public static class RecipeSerializer
                 return ValueTask.CompletedTask;
             });
 
-        string cleanSlug = wopVer.StartsWith("WOP ", StringComparison.OrdinalIgnoreCase)
-            ? wopVer[4..].Trim().Replace(' ', '_').ToLowerInvariant()
-            : wopVer.Replace(' ', '_').ToLowerInvariant();
-        string recipeId = $"wop_{cleanSlug}_{engineVer}";
-        return new RecipeDocument
-        {
-            SchemaVersion = 1,
-            RecipeId = recipeId,
-            WopVersion = wopVer,
-            EngineVersion = engineVer,
-            GeneratedAtUtc = DateTime.UtcNow.ToString("O"),
-            SourceDescription = $"Ingested from {Path.GetFileName(root)}",
-            Metadata = metadata,
-            Files = entries.ToList()
-        };
+        return entries.ToList();
     }
 
     private static void EnumerateWopFiles(

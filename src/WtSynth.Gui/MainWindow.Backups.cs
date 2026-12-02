@@ -16,7 +16,7 @@ public partial class MainWindow
         _ = Dispatcher.BeginInvoke(System.Windows.Threading.DispatcherPriority.Loaded, async () =>
         {
             if (MainTabs.SelectedItem != BackupTab || _cts != null || BackupCenter?.RunOperation == null) return;
-            await RunBackupOperationAsync("刷新备份列表", (_, _) =>
+            await RunBackupOperationAsync(L.T("gui.backup.op.refresh"), (_, _) =>
                 BackupCenter.SelectInstanceAsync(target, onlyIfUnset: true));
         });
     }
@@ -32,11 +32,11 @@ public partial class MainWindow
         }
         catch (OperationCanceledException)
         {
-            _operationResult = "已取消";
+            _operationResult = L.T("gui.common.cancelled");
         }
         catch (Exception ex)
         {
-            _operationResult = "失败";
+            _operationResult = L.T("gui.common.failed");
             Log(ex.Message);
             MessageBox.Show(this, ex.Message, name, MessageBoxButton.OK, MessageBoxImage.Error);
         }
@@ -54,15 +54,15 @@ public partial class MainWindow
             return;
         }
 
-        Log($"恢复点 · {id}");
-        if (MessageBox.Show(this, $"{message}\n\n恢复点 · {id}\n打开“备份与恢复”？", title,
+        Log(L.F("gui.backup.log.restore_point", id));
+        if (MessageBox.Show(this, L.F("gui.backup.prompt.open_center", message, id), title,
             MessageBoxButton.YesNo, MessageBoxImage.Information) != MessageBoxResult.Yes) return;
         MainTabs.SelectedItem = BackupTab;
         try { await BackupCenter.SelectInstanceAsync(target); }
         catch (Exception ex)
         {
             Log(ex.Message);
-            MessageBox.Show(this, ex.Message, "打开备份与恢复", MessageBoxButton.OK, MessageBoxImage.Warning);
+            MessageBox.Show(this, ex.Message, L.T("gui.backup.dlg.open_center_err"), MessageBoxButton.OK, MessageBoxImage.Warning);
         }
     }
 }

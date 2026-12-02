@@ -12,7 +12,7 @@ internal static class InstancePaths
     internal static string ValidateRelative(string path, bool internalPath = false)
     {
         if (string.IsNullOrWhiteSpace(path) || path.Contains('\\'))
-            throw new InvalidDataException($"Invalid WOP path: {path}");
+            throw new InvalidDataException(L.F("core.err.invalid_wop_path", path));
 
         string[] parts = path.Split('/');
         foreach (string part in parts)
@@ -23,11 +23,11 @@ internal static class InstancePaths
                 || stem is "CON" or "PRN" or "AUX" or "NUL" or "CONIN$" or "CONOUT$"
                 || (stem.Length == 4 && (stem.StartsWith("COM") || stem.StartsWith("LPT"))
                     && "123456789¹²³".Contains(stem[3])))
-                throw new InvalidDataException($"Invalid WOP path: {path}");
+                throw new InvalidDataException(L.F("core.err.invalid_wop_path", path));
         }
 
         if (!internalPath && Comparer.Equals(parts[0], Storage))
-            throw new InvalidDataException($"Reserved WtSynth path: {path}");
+            throw new InvalidDataException(L.F("core.err.reserved_path", path));
         return path;
     }
 
@@ -59,7 +59,7 @@ internal static class InstancePaths
         try
         {
             if ((File.GetAttributes(path) & FileAttributes.ReparsePoint) != 0)
-                throw new IOException($"WtSynth cannot operate through a symbolic link or junction: {path}");
+                throw new IOException(L.F("core.err.symlink_blocked", path));
         }
         catch (FileNotFoundException) { }
         catch (DirectoryNotFoundException) { }
@@ -147,7 +147,7 @@ internal static class InstancePaths
             int read = await source.ReadAsync(buffer.AsMemory(0, blockSize), ct);
             while (read != 0)
             {
-                if (read > remaining) throw new InvalidDataException("File exceeded its declared size.");
+                if (read > remaining) throw new InvalidDataException(L.T("core.err.file_exceeded_size"));
                 remaining -= read;
                 digest?.AppendData(buffer, 0, read);
                 if (nextBuffer != null && destination != null)
@@ -161,7 +161,7 @@ internal static class InstancePaths
                 if (destination != null) await destination.WriteAsync(buffer.AsMemory(0, read), ct);
                 read = await source.ReadAsync(buffer.AsMemory(0, blockSize), ct);
             }
-            if (remaining != 0) throw new InvalidDataException("File ended before its declared size.");
+            if (remaining != 0) throw new InvalidDataException(L.T("core.err.file_truncated"));
             return digest == null ? null : Convert.ToHexString(digest.GetHashAndReset()).ToLowerInvariant();
         }
         finally

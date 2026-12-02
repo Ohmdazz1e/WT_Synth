@@ -39,6 +39,14 @@ wt-synth export-manifest --wop "D:\WOP-old" --out "D:\baseline.wtrecipe.br"
 wt-synth diff-pack --from "D:\baseline.wtrecipe.br" --to "D:\WOP-new" --out "D:\upgrade.wtpack"
 ```
 
+## 跨电脑用原版本清单制作在线合成包
+
+1. 在原版本所在电脑上，打开 **制作补丁包 → 在线合成包 → 导出原版本清单**，扫描原版 WOP 或联机版根目录，保存 `.wtrecipe.br`。
+2. 在待打包 WOP 所在电脑上，进入同一页，点击 **导入原版本清单**，再添加待打包 WOP 目录并指定输出路径。可在 **差异复选窗口** 查看比对结果。
+3. 生成补丁包后，安装时在 **合成安装** 中添加对应的原版目录作为素材。使用「更小的体积」或「更好的兼容性」策略时，可复用的相同文件由原版本提供，变更文件随包分发。
+
+支持同时参考多个目录和清单。可复用文件须在所有参考中均有匹配，清单按相对路径、大小和 SHA-256 比对。
+
 ## 常用开发端命令（`wt-synth.exe`）
 
 WtSynth V1.2.0 起支持 `.wtpack` v1、v2 和 v3。v3 使用纯托管 `ZstdSharp.Port`，分卷和密码保护均可使用。压缩打包时，符合条件的地图会尝试对原始 DXT5 纹理做可逆重排。“更小体积”包和使用实际旧版目录制作的升级包会尝试为 `client/patch/` 对象选取基准片段。差分对象需要匹配的基准 SHA-256，合成和迁移会在写入游戏文件前完成新对象的解码和校验。
@@ -123,6 +131,18 @@ wt-synth snapshot-preview --wop "D:\WOP"
 wt-synth snapshot-rollback --wop "D:\WOP"
 wt-synth snapshot-recover --wop "D:\WOP"
 ```
+
+### 7. 多语言与外部语言包（V1.2.2+）
+WtSynth 内置简体中文（`zh-CN`）与英文（`en-US`），默认随系统语言自动选择，并支持外部 `locales/*.json` 语言包（部分词条覆盖或新增社区语言）。
+
+- **桌面端**：侧边栏左下角与「关于」页支持实时热切换语言（偏好保存在 `%LocalAppData%\WtSynth\settings.json`）；「关于」页提供 **打开语言包目录**、**重新加载** 与 **导出语言模板…**。
+- **命令行**：支持全局参数 `--lang <auto|zh-CN|en-US|code>`、`--locale-dir <dir>`（或环境变量 `WTSYNTH_LANG` / `WTSYNTH_LOCALE_DIR`），以及 `locales` / `export-locale` 子命令：
+```powershell
+wt-synth --lang en-US --help
+wt-synth locales
+wt-synth export-locale --out ja-JP.json --from en-US --code ja-JP
+```
+- **外部语言包加载目录**：`<程序目录>/locales/*.json`、`%LocalAppData%\WtSynth\locales\*.json` 以及 `WTSYNTH_LOCALE_DIR`。
 
 ## 运行自动化测试与重新编译单文件 EXE
 

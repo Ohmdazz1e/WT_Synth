@@ -6,17 +6,18 @@
     <Nullable>enable</Nullable>
     <LangVersion>latest</LangVersion>
     <AssemblyName>wt-synth</AssemblyName>
-    <Version>1.2.1</Version>
-    <FileVersion>1.2.1.0</FileVersion>
-    <InformationalVersion>1.2.1</InformationalVersion>
+    <Version>1.2.2</Version>
+    <FileVersion>1.2.2.0</FileVersion>
+    <InformationalVersion>1.2.2</InformationalVersion>
     <Authors>OhmDazzle</Authors>
     <Company>OhmDazzle</Company>
     <Copyright>Copyright © 2026 OhmDazzle</Copyright>
     <RepositoryUrl>https://github.com/Ohmdazz1e/WT_Synth</RepositoryUrl>
-    <Product>WtSynth CLI — 战争雷霆离线版多版本打包与合成命令行工具</Product>
+    <Product>WtSynth CLI — War Thunder Offline Multi-Version Packager &amp; Synthesizer</Product>
   </PropertyGroup>
   <ItemGroup>
     <ProjectReference Include="..\WtSynth.Core\WtSynth.Core.csproj" />
+    <EmbeddedResource Include="Localization\*.json" WithCulture="false" />
   </ItemGroup>
   <ItemGroup>
     <EmbeddedResource Include="..\..\save_templates\*.zip" LinkBase="SaveTemplates" Condition="Exists('..\..\save_templates')" />

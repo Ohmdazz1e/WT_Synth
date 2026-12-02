@@ -160,6 +160,36 @@ public static class Classification
     }
 
     /// <summary>
+    /// Returns true if a file under client/cache/ is a required pre-staged offline asset
+    /// (content-addressed decal textures under client/cache/content/).
+    /// Runtime caches such as browser/, dx12*.cache, and das_ast_*.bin remain excluded.
+    /// </summary>
+    public static bool IsAllowedClientCachePath(string relPosix)
+    {
+        string[] parts = relPosix.Split('/');
+        return parts.Length >= 4
+            && parts[0].Equals("client", StringComparison.OrdinalIgnoreCase)
+            && parts[1].Equals("cache", StringComparison.OrdinalIgnoreCase)
+            && parts[2].Equals("content", StringComparison.OrdinalIgnoreCase);
+    }
+
+    /// <summary>
+    /// Returns true if directory traversal should descend into a directory under client/cache/.
+    /// Allows client/cache and client/cache/content/** while pruning browser/ and other runtime caches.
+    /// </summary>
+    public static bool ShouldTraverseClientCacheDirectory(string relDirPosix)
+    {
+        string[] parts = relDirPosix.Split('/');
+        if (parts.Length < 2
+            || !parts[0].Equals("client", StringComparison.OrdinalIgnoreCase)
+            || !parts[1].Equals("cache", StringComparison.OrdinalIgnoreCase))
+            return false;
+
+        return parts.Length == 2
+            || parts[2].Equals("content", StringComparison.OrdinalIgnoreCase);
+    }
+
+    /// <summary>
     /// Single source of truth for directory pruning during WOP ingest and donor enumeration.
     /// </summary>
     public static bool ShouldSkipWopDirectory(string relDirPosix, bool includePersonalSaves = false)
@@ -179,6 +209,10 @@ public static class Classification
         if (parts.Length == 1 && (parts[0].StartsWith("Save_backup_", StringComparison.OrdinalIgnoreCase)
             || parts[0].StartsWith(".wtsynth_rollback_", StringComparison.OrdinalIgnoreCase)))
             return true;
+
+        if (parts.Length >= 2 && parts[0].Equals("client", StringComparison.OrdinalIgnoreCase)
+            && parts[1].Equals("cache", StringComparison.OrdinalIgnoreCase))
+            return !ShouldTraverseClientCacheDirectory(relDirPosix);
 
         if (parts.Length == 2 && parts[0].Equals("client", StringComparison.OrdinalIgnoreCase)
             && IgnoredClientTopDirs.Contains(parts[1]))
@@ -214,6 +248,9 @@ public static class Classification
 
         if (parts[0].Equals("client", StringComparison.OrdinalIgnoreCase) && parts.Length >= 2)
         {
+            if (parts[1].Equals("cache", StringComparison.OrdinalIgnoreCase))
+                return !IsAllowedClientCachePath(relPosix);
+
             if (IgnoredClientTopDirs.Contains(parts[1]))
                 return true;
         }
@@ -252,8 +289,11 @@ public static class Classification
             return (FileRole.OptionalDlc, OptionalGroupInfantry);
         }
 
-        // Patched & engine-coupled client core
-        if (ClientCoreExactPaths.Contains(relPosix) || low.StartsWith("client/compiledshaders/"))
+        // Patched & engine-coupled client core, plus pre-staged offline decal textures
+        // under client/cache/content/ (must always be bundled rather than skipped against online donors)
+        if (ClientCoreExactPaths.Contains(relPosix)
+            || low.StartsWith("client/compiledshaders/")
+            || IsAllowedClientCachePath(relPosix))
         {
             return (FileRole.ClientCore, null);
         }
@@ -335,16 +375,16 @@ public static class Classification
 
     public static string GetReuseModeDisplayName(ReuseMode mode) => mode switch
     {
-        ReuseMode.AbsoluteCompatibilityStandalone => "绝对兼容性(全量独立/跨大版本)",
-        ReuseMode.BetterCompatibilityModelsOnly => "更好兼容性(仅复用建模贴图)",
-        _ => "更小体积(全复用)"
+        ReuseMode.AbsoluteCompatibilityStandalone => L.T("core.reuse.absolute"),
+        ReuseMode.BetterCompatibilityModelsOnly => L.T("core.reuse.compat"),
+        _ => L.T("core.reuse.smaller")
     };
 
     public static string GetReuseModeShortBadge(ReuseMode mode) => mode switch
     {
-        ReuseMode.AbsoluteCompatibilityStandalone => "绝对兼容(全量独立)",
-        ReuseMode.BetterCompatibilityModelsOnly => "高兼容(仅复用建模)",
-        _ => "小体积(全复用)"
+        ReuseMode.AbsoluteCompatibilityStandalone => L.T("core.reuse.short.absolute"),
+        ReuseMode.BetterCompatibilityModelsOnly => L.T("core.reuse.short.compat"),
+        _ => L.T("core.reuse.short.smaller")
     };
 
     public static string GetReuseModeFileSuffix(ReuseMode mode) => mode switch

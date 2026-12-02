@@ -134,7 +134,7 @@ public static class SaveTemplateManager
             footprint.AddTree(account, relative, writes: false);
         }
         using var source = OpenTemplateStream(mode, resourceAssembly, customTemplatesDir)
-            ?? throw new FileNotFoundException($"Save template archive not found for mode: {mode}");
+            ?? throw new FileNotFoundException(L.F("core.err.save_template_missing", mode));
         using var zip = new ZipArchive(source, ZipArchiveMode.Read);
         foreach (var entry in zip.Entries)
         {
@@ -182,7 +182,7 @@ public static class SaveTemplateManager
         }
 
         using var zipStream = OpenTemplateStream(mode, resourceAssembly, customTemplatesDir)
-            ?? throw new FileNotFoundException($"Save template archive not found for mode: {mode}");
+            ?? throw new FileNotFoundException(L.F("core.err.save_template_missing", mode));
 
         using var archive = new ZipArchive(zipStream, ZipArchiveMode.Read, leaveOpen: false);
         int written = 0;
@@ -415,7 +415,7 @@ public static class SaveInheritanceManager
         var footprint = prepare(instance.Root);
         string? archive = backup ? (await UserBackupManager.CreateAsync(instance,
             new BackupOptions(Trigger: BackupTrigger.PreUpgrade), null, ct)).Path : null;
-        await instance.PrepareAsync("存档操作", footprint.Files, footprint.Directories.Concat(Synthesizer.RuntimeDirectories),
+        await instance.PrepareAsync("op.save", footprint.Files, footprint.Directories.Concat(Synthesizer.RuntimeDirectories),
             null, footprint.WriteBytes, ct);
         try
         {

@@ -73,7 +73,7 @@ public static class UserBackupManager
         IProgress<ProgressUpdate>? progress, CancellationToken ct)
     {
         if (options.Scopes == BackupScope.None || (options.Scopes & ~BackupScope.All) != 0)
-            throw new ArgumentOutOfRangeException(nameof(options), "Select at least one supported backup scope.");
+            throw new ArgumentOutOfRangeException(nameof(options), L.T("core.err.backup_select_scope"));
         var accounts = AccountSet(options.Accounts);
         var files = Collect(instance.Root, options.Scopes, accounts).OrderBy(file => file.Path, InstancePaths.Comparer).ToArray();
         var now = DateTimeOffset.UtcNow;
@@ -85,17 +85,17 @@ public static class UserBackupManager
                 ? Path.GetFullPath(options.Output) : Path.Combine(Path.GetFullPath(options.Output), name);
         string outputDirectory = InstancePaths.Root(Path.GetDirectoryName(path)!);
         InstancePaths.RejectReparsePoint(path);
-        if (File.Exists(path)) throw new IOException($"A backup already exists at {path}");
+        if (File.Exists(path)) throw new IOException(L.F("core.err.backup_already_exists", path));
         string relative = InstancePaths.Relative(instance.Root, path);
         if (!relative.StartsWith("../", StringComparison.Ordinal) && !Path.IsPathRooted(relative) && ScopeFor(relative) != BackupScope.None)
-            throw new IOException("Choose a backup location outside the user asset directories.");
+            throw new IOException(L.T("core.err.backup_loc_inside_assets"));
         if (relative.StartsWith(".wtsynth/", StringComparison.OrdinalIgnoreCase)
             && !relative.StartsWith(".wtsynth/backups/", StringComparison.OrdinalIgnoreCase))
-            throw new IOException("Choose a backup location outside the instance recovery data.");
+            throw new IOException(L.T("core.err.backup_loc_inside_recovery"));
 
         var sources = files.Select(f => (f.Path, f.Scope, Info: new FileInfo(InstancePaths.Resolve(instance.Root, f.Path)))).ToArray();
         long total = sources.Sum(f => f.Info.Length);
-        FileSystemHelper.EnsureSufficientDiskSpace(outputDirectory, total, "backup");
+        FileSystemHelper.EnsureSufficientDiskSpace(outputDirectory, total, L.T("core.op.backup"));
         Directory.CreateDirectory(outputDirectory);
         string temp = Path.Combine(outputDirectory, $".{id}.wtbackup.tmp");
         BackupManifest manifest;
@@ -178,7 +178,7 @@ public static class UserBackupManager
     {
         var info = Inspect(path);
         using var instance = InstanceTransaction.Open(wopDir);
-        if (instance.HasPending) throw new InvalidOperationException("Recover the interrupted operation first.");
+        if (instance.HasPending) throw new InvalidOperationException(L.T("core.err.recover_pending_first"));
         var (selected, local) = SelectFiles(info.Manifest, instance.Root, options ?? new BackupRestoreOptions());
         var diffs = new List<BackupDifference>();
         foreach (var item in selected)
@@ -207,12 +207,12 @@ public static class UserBackupManager
         local.ExceptWith(selected.Select(item => item.Path));
         string[] removals = options.CleanSelectedScopes ? local.ToArray() : [];
         if (options.ExpectedRemovals != null && !new HashSet<string>(options.ExpectedRemovals, InstancePaths.Comparer).SetEquals(removals))
-            throw new InvalidOperationException("The files marked for deletion changed after the preview. Review the restore again.");
+            throw new InvalidOperationException(L.T("core.err.restore_deletions_changed"));
         if (selected.Length == 0 && removals.Length == 0) return new BackupRestoreResult(0, 0, null);
 
         string? safety = null;
         long total = selected.Sum(item => item.Size);
-        await instance.PrepareAsync("User backup restore", selected.Select(item => item.Path).Concat(removals),
+        await instance.PrepareAsync("op.backup_restore", selected.Select(item => item.Path).Concat(removals),
             [], null, total, ct);
         try
         {
@@ -272,7 +272,7 @@ public static class UserBackupManager
         string root = InstancePaths.Root(wopOrBackupDir);
         string repository = ResolveRepository(root);
         using var instance = InstancePaths.Comparer.Equals(repository, root) ? null : InstanceTransaction.Open(root);
-        if (instance?.HasPending == true) throw new InvalidOperationException("Recover the interrupted operation first.");
+        if (instance?.HasPending == true) throw new InvalidOperationException(L.T("core.err.recover_pending_first"));
         return PruneDirectory(repository, keep, maxBytes, includeManual, dryRun);
     }
 
@@ -345,7 +345,7 @@ public static class UserBackupManager
         if (accounts != null && archivedAccounts != null) accounts.IntersectWith(archivedAccounts);
         var scopes = options.Scopes ?? (accounts == null ? BackupScope.All : BackupScope.Saves);
         if (scopes == BackupScope.None || (scopes & ~BackupScope.All) != 0)
-            throw new ArgumentOutOfRangeException(nameof(options), "Select at least one supported restore scope.");
+            throw new ArgumentOutOfRangeException(nameof(options), L.T("core.err.restore_select_scope"));
         return (scopes & manifest.IncludedScopes, accounts ?? archivedAccounts);
     }
 
@@ -355,7 +355,7 @@ public static class UserBackupManager
         foreach (string account in accounts)
         {
             InstancePaths.ValidateRelative(account);
-            if (account.Contains('/')) throw new InvalidDataException($"Invalid backup account: {account}");
+            if (account.Contains('/')) throw new InvalidDataException(L.F("core.err.invalid_backup_account", account));
         }
         return accounts.ToHashSet(InstancePaths.Comparer);
     }
@@ -407,36 +407,36 @@ public static class UserBackupManager
         var items = new Dictionary<string, ZipArchiveEntry>(InstancePaths.Comparer);
         foreach (var entry in zip.Entries)
             if (!items.TryAdd(entry.FullName, entry))
-                throw new InvalidDataException($"Duplicate ZIP entry: {entry.FullName}");
+                throw new InvalidDataException(L.F("core.err.duplicate_zip_entry", entry.FullName));
         if (!items.Remove(ManifestName, out var metadata) || metadata.Length > 32 * 1024 * 1024)
-            throw new InvalidDataException("Missing or oversized backup manifest.");
+            throw new InvalidDataException(L.T("core.err.backup_manifest_missing"));
 
         using var stream = metadata.Open();
         var manifest = JsonSerializer.Deserialize<BackupManifest>(stream, RecipeSerializer.JsonOptions)
-            ?? throw new InvalidDataException("Invalid backup manifest.");
+            ?? throw new InvalidDataException(L.T("core.err.backup_manifest_invalid"));
         if (manifest.SchemaVersion != 1 || manifest.Files == null || manifest.IncludedScopes == BackupScope.None
             || (manifest.IncludedScopes & ~BackupScope.All) != 0 || !Enum.IsDefined(manifest.Trigger))
-            throw new InvalidDataException("Unsupported backup manifest.");
+            throw new InvalidDataException(L.T("core.err.backup_manifest_unsupported"));
 
         var accounts = AccountSet(manifest.Accounts);
         var entries = new Dictionary<string, ZipArchiveEntry>(InstancePaths.Comparer);
         foreach (var item in manifest.Files)
         {
-            if (item == null) throw new InvalidDataException("Invalid backup file record.");
+            if (item == null) throw new InvalidDataException(L.T("core.err.backup_file_record_invalid"));
             InstancePaths.ValidateRelative(item.Path);
             if (ScopeFor(item.Path) != item.Scope || item.Scope == BackupScope.None
                 || (manifest.IncludedScopes & item.Scope) == 0 || !InAccountSelection(item.Path, accounts)
                 || item.Size < 0 || item.Sha256?.Length != 64 || !item.Sha256.All(Uri.IsHexDigit)
                 || item.LastWriteUtcTicks <= 0 || item.LastWriteUtcTicks > DateTime.MaxValue.Ticks
                 || !items.Remove("payload/" + item.Path, out var entry) || entry.Length != item.Size)
-                throw new InvalidDataException($"Invalid backup entry: {item.Path}");
+                throw new InvalidDataException(L.F("core.err.backup_entry_invalid", item.Path));
             entries.Add(item.Path, entry);
         }
-        if (items.Count != 0) throw new InvalidDataException("Archive contains entries absent from the backup manifest.");
+        if (items.Count != 0) throw new InvalidDataException(L.T("core.err.backup_extra_entries"));
         foreach (string path in entries.Keys)
         {
             for (int slash = path.LastIndexOf('/'); slash >= 0; slash = path.LastIndexOf('/', slash - 1))
-                if (entries.ContainsKey(path[..slash])) throw new InvalidDataException($"Conflicting backup paths: {path}");
+                if (entries.ContainsKey(path[..slash])) throw new InvalidDataException(L.F("core.err.backup_path_conflict", path));
         }
         return (manifest, entries);
     }
@@ -446,7 +446,7 @@ public static class UserBackupManager
         await using var source = entry.Open();
         string hash = await InstancePaths.CopyAndHashAsync(source, destination, item.Size, ct);
         if (!hash.Equals(item.Sha256, StringComparison.OrdinalIgnoreCase))
-            throw new InvalidDataException($"Backup SHA-256 check failed: {item.Path}");
+            throw new InvalidDataException(L.F("core.err.backup_sha_failed", item.Path));
     }
 
     private static (string? Version, string? Recipe) ReadReceipt(string root)

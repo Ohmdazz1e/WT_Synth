@@ -51,14 +51,16 @@ public sealed class DiffRowItem : INotifyPropertyChanged
 
     public string CategoryLabel => Category switch
     {
-        DiffFileCategory.WopOnly => "WOP 独有",
-        DiffFileCategory.ContentDiff => "与联机版差异",
-        DiffFileCategory.CompatForced => "兼容模式打入",
-        DiffFileCategory.Added => "目标版新增",
-        DiffFileCategory.Modified => _context == DiffScanContext.WopUpgradeMigration ? "本地差异(待更新)" : "内容变更",
-        DiffFileCategory.Deleted => "旧版废弃(待删)",
-        DiffFileCategory.LocalExtra => "本地多余文件",
-        DiffFileCategory.OptionalDlc => "可选步兵包",
+        DiffFileCategory.WopOnly => L.T("gui.diff_win.cat.wop_only"),
+        DiffFileCategory.ContentDiff => L.T("gui.diff_win.cat.content_diff"),
+        DiffFileCategory.CompatForced => L.T("gui.diff_win.cat.compat_forced"),
+        DiffFileCategory.Added => L.T("gui.diff_win.cat.added"),
+        DiffFileCategory.Modified => _context == DiffScanContext.WopUpgradeMigration
+            ? L.T("gui.diff_win.cat.modified_mig")
+            : L.T("gui.diff_win.cat.modified"),
+        DiffFileCategory.Deleted => L.T("gui.diff_win.cat.deleted"),
+        DiffFileCategory.LocalExtra => L.T("gui.diff_win.cat.local_extra"),
+        DiffFileCategory.OptionalDlc => L.T("gui.diff_win.cat.optional_dlc"),
         _ => Category.ToString()
     };
 
@@ -76,22 +78,22 @@ public sealed class DiffRowItem : INotifyPropertyChanged
 
     public string ActionPreview => _context switch
     {
-        DiffScanContext.OnlinePackCreation => Keep ? "保留 · 打入合成包" : "不保留 · 从包中排除",
+        DiffScanContext.OnlinePackCreation => Keep ? L.T("gui.diff_win.act.online_keep") : L.T("gui.diff_win.act.online_unkeep"),
         DiffScanContext.DeltaPackCreation => Category switch
         {
-            DiffFileCategory.Deleted => Keep ? "保留 · 不加入删除清单" : "不保留 · 升级时删除",
-            DiffFileCategory.Modified => Keep ? "保留更新 · 打入差分包" : "不保留 · 维持旧版不变",
-            _ => Keep ? "保留 · 打入差分包" : "不保留 · 从包中排除"
+            DiffFileCategory.Deleted => Keep ? L.T("gui.diff_win.act.delta_del_keep") : L.T("gui.diff_win.act.delta_del_unkeep"),
+            DiffFileCategory.Modified => Keep ? L.T("gui.diff_win.act.delta_mod_keep") : L.T("gui.diff_win.act.delta_mod_unkeep"),
+            _ => Keep ? L.T("gui.diff_win.act.delta_keep") : L.T("gui.diff_win.act.delta_unkeep")
         },
         DiffScanContext.WopUpgradeMigration => Category switch
         {
-            DiffFileCategory.Deleted => Keep ? "保留旧文件（不删除）" : "按升级包清理删除",
-            DiffFileCategory.LocalExtra => Keep ? "保留本地文件" : "清理删除该多余文件",
-            DiffFileCategory.Modified => Keep ? "保留本地（不覆写）" : "覆写更新为目标版",
-            DiffFileCategory.OptionalDlc => Keep ? "写入此可选步兵文件" : "跳过可选步兵文件",
-            _ => Keep ? "写入目标新增文件" : "跳过不写入"
+            DiffFileCategory.Deleted => Keep ? L.T("gui.diff_win.act.mig_del_keep") : L.T("gui.diff_win.act.mig_del_unkeep"),
+            DiffFileCategory.LocalExtra => Keep ? L.T("gui.diff_win.act.mig_extra_keep") : L.T("gui.diff_win.act.mig_extra_unkeep"),
+            DiffFileCategory.Modified => Keep ? L.T("gui.diff_win.act.mig_mod_keep") : L.T("gui.diff_win.act.mig_mod_unkeep"),
+            DiffFileCategory.OptionalDlc => Keep ? L.T("gui.diff_win.act.mig_opt_keep") : L.T("gui.diff_win.act.mig_opt_unkeep"),
+            _ => Keep ? L.T("gui.diff_win.act.mig_add_keep") : L.T("gui.diff_win.act.mig_add_unkeep")
         },
-        _ => Keep ? "保留" : "不保留"
+        _ => Keep ? L.T("gui.diff_win.act.keep") : L.T("gui.diff_win.act.unkeep")
     };
 
     public Brush ActionBrush => _context switch
@@ -142,19 +144,19 @@ public partial class DiffSelectionWindow : Window
 
         string title = scanResult.Context switch
         {
-            DiffScanContext.OnlinePackCreation => "差异文件搜索与复选窗口 — 制作在线合成包",
-            DiffScanContext.DeltaPackCreation => "差异文件搜索与复选窗口 — 制作 WOP 升级 / 降级包",
-            DiffScanContext.WopUpgradeMigration => "差异文件搜索与复选窗口 — WOP 版本更迭 / 升级",
-            _ => "差异文件搜索与复选窗口"
+            DiffScanContext.OnlinePackCreation => L.T("gui.diff_win.title.online"),
+            DiffScanContext.DeltaPackCreation => L.T("gui.diff_win.title.delta"),
+            DiffScanContext.WopUpgradeMigration => L.T("gui.diff_win.title.mig"),
+            _ => L.T("gui.diff_win.title.default")
         };
         Title = title;
         DialogTitleText.Text = title;
         DialogSubtitleText.Text = scanResult.HeaderSummary;
-        TotalDiffBadge.Text = $"差异文件: {_allRows.Count} 项 ({Hashing.FormatBytes(_allRows.Sum(r => r.Size))})";
+        TotalDiffBadge.Text = L.F("gui.diff_win.total_badge_fmt", _allRows.Count, Hashing.FormatBytes(_allRows.Sum(r => r.Size)));
 
         WildcardLabelText.Text = scanResult.Context == DiffScanContext.WopUpgradeMigration
-            ? "通配符强制保留规则："
-            : "通配符排除规则：";
+            ? L.T("gui.synth.adv.keep_pattern_label")
+            : L.T("gui.pack.adv.exclude_pattern_label");
         WildcardRuleBox.Text = initialWildcardPattern ?? "";
 
         PopulateCategoryFilter();
@@ -170,7 +172,7 @@ public partial class DiffSelectionWindow : Window
     {
         var opts = new List<DiffCategoryOption>
         {
-            new() { Category = null, Label = $"全部差异类型 ({_allRows.Count})" }
+            new() { Category = null, Label = L.F("gui.diff_win.all_categories_fmt", _allRows.Count) }
         };
         foreach (var grp in _allRows.GroupBy(r => r.Category).OrderBy(g => g.Key))
         {
@@ -272,10 +274,11 @@ public partial class DiffSelectionWindow : Window
             else { unkeptCount++; unkeptBytes += r.Size; }
         }
 
-        StatsFooterText.Text =
-            $"总差异: {_allRows.Count} 项 | 当前显示: {_filteredRows.Count} 项 | " +
-            $"已选保留: {keptCount} 项 ({Hashing.FormatBytes(keptBytes)}) | " +
-            $"不保留/排除/更新: {unkeptCount} 项 ({Hashing.FormatBytes(unkeptBytes)})";
+        StatsFooterText.Text = L.F("gui.diff_win.stats_fmt",
+            _allRows.Count,
+            _filteredRows.Count,
+            keptCount, Hashing.FormatBytes(keptBytes),
+            unkeptCount, Hashing.FormatBytes(unkeptBytes));
     }
 
     private void OnRowCheckChanged(object sender, RoutedEventArgs e)
@@ -346,7 +349,7 @@ public partial class DiffSelectionWindow : Window
         var patterns = DiffFileManager.ParsePatterns(WildcardRuleBox.Text);
         if (patterns.Count == 0)
         {
-            MessageBox.Show("请先在通配符规则输入框中填写规则（例如 *.log;CONTINUE.md;backend/custom_*）。", "提示", MessageBoxButton.OK, MessageBoxImage.Information);
+            MessageBox.Show(L.T("gui.diff_win.wc.empty_tip"), L.T("gui.common.tip"), MessageBoxButton.OK, MessageBoxImage.Information);
             return;
         }
         int matched = 0;
@@ -359,7 +362,11 @@ public partial class DiffSelectionWindow : Window
             }
         }
         UpdateStatsFooter();
-        MessageBox.Show($"通配符规则共匹配 {matched} 个差异文件，已全部设为【{(keepValue ? "保留" : "不保留")}】。", "通配符批量应用", MessageBoxButton.OK, MessageBoxImage.Information);
+        MessageBox.Show(
+            L.F("gui.diff_win.wc.applied", matched, keepValue ? L.T("gui.diff_win.act.keep") : L.T("gui.diff_win.act.unkeep")),
+            L.T("gui.diff_win.wc.applied_title"),
+            MessageBoxButton.OK,
+            MessageBoxImage.Information);
     }
 
     private void OnInvertFilteredClick(object sender, RoutedEventArgs e)

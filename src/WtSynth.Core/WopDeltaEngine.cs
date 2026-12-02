@@ -163,7 +163,7 @@ public static class WopDeltaEngine
             {
                 srcPackReader = WtPackReader.Open(sourceInputPath, sourcePassword);
                 srcRecipe = srcPackReader.GetEmbeddedRecipes().FirstOrDefault()
-                    ?? throw new InvalidDataException($"Source .wtpack contains no embedded recipe: {sourceInputPath}");
+                    ?? throw new InvalidDataException(L.F("core.err.src_pack_no_recipe", sourceInputPath));
             }
             else if (Directory.Exists(sourceInputPath))
             {
@@ -178,7 +178,7 @@ public static class WopDeltaEngine
             }
             else
             {
-                throw new FileNotFoundException($"Source WOP path not found: {sourceInputPath}");
+                throw new FileNotFoundException(L.F("core.err.src_wop_not_found", sourceInputPath));
             }
 
             // 2. Load target WOP recipe (and backing payload source)
@@ -188,7 +188,7 @@ public static class WopDeltaEngine
                 dstPackReader = WtPackReader.Open(targetInputPath, targetPassword);
                 rawDstRecipe = preloadedTargetRecipe
                     ?? dstPackReader.GetEmbeddedRecipes().FirstOrDefault()
-                    ?? throw new InvalidDataException($"Target .wtpack contains no embedded recipe: {targetInputPath}");
+                    ?? throw new InvalidDataException(L.F("core.err.target_pack_no_recipe", targetInputPath));
             }
             else if (Directory.Exists(targetInputPath))
             {
@@ -205,7 +205,7 @@ public static class WopDeltaEngine
             }
             else
             {
-                throw new FileNotFoundException($"Target WOP path not found: {targetInputPath}");
+                throw new FileNotFoundException(L.F("core.err.target_wop_not_found", targetInputPath));
             }
 
             var dstRecipe = ApplyCustomVersionMetadata(rawDstRecipe, customTargetVersionText, customDescription);
@@ -356,7 +356,7 @@ public static class WopDeltaEngine
             long estimatedMinOutBytes = compressionLevel == CompressionLevel.NoCompression
                 ? totalRaw
                 : (long)(totalRaw * 0.45);
-            FileSystemHelper.EnsureSufficientDiskSpace(outputPackPath, estimatedMinOutBytes, "制作差分升级包");
+            FileSystemHelper.EnsureSufficientDiskSpace(outputPackPath, estimatedMinOutBytes, L.T("core.op.delta_pack"));
 
             string primaryOutput = Path.GetFullPath(outputPackPath);
             List<string> outputVolumes = new();
@@ -381,7 +381,7 @@ public static class WopDeltaEngine
                     {
                         string srcFull = Path.Combine(dstWopDir, entry.RelPath.Replace('/', Path.DirectorySeparatorChar));
                         if (!File.Exists(srcFull))
-                            throw new FileNotFoundException($"Target WOP file missing during delta pack: {srcFull}");
+                            throw new FileNotFoundException(L.F("core.err.delta_target_file_missing", srcFull));
                         diskItems.Add((entry.Sha256, srcFull, entry.Size, entry.RelPath));
                     }
                 }
@@ -395,8 +395,7 @@ public static class WopDeltaEngine
                     ct.ThrowIfCancellationRequested();
                     if (dstPackReader!.TryGetObjectInfo(entry.Sha256, out var objectInfo)
                         && objectInfo?.DeltaBase is { } basis && !MatchesSourceRecipe(basis))
-                        throw new InvalidDataException($"Cannot copy {entry.RelPath}: the source WOP recipe lacks delta base " +
-                            $"{basis.RelPath} ({basis.Sha256}). Select an unpacked target WOP directory.");
+                        throw new InvalidDataException(L.F("core.err.delta_copy_missing_base", entry.RelPath, $"{basis.RelPath} ({basis.Sha256})"));
                     writer.AddRawObjectFromReader(dstPackReader!, entry.Sha256);
                     countDone++;
                     rawDone += entry.Size;
@@ -496,7 +495,7 @@ public static class WopDeltaEngine
         SaveInheritanceOptions? saveOptions = null)
     {
         var targetRecipe = deltaPack.GetEmbeddedRecipes().FirstOrDefault()
-            ?? throw new InvalidDataException($"Delta pack contains no embedded target recipe: {deltaPack.ProviderName}");
+            ?? throw new InvalidDataException(L.F("core.err.delta_pack_no_target_recipe", deltaPack.ProviderName));
 
         string srcNorm = Path.GetFullPath(currentWopDir).TrimEnd(Path.DirectorySeparatorChar);
         string dstNorm = Path.GetFullPath(targetDirectory).TrimEnd(Path.DirectorySeparatorChar);
@@ -725,15 +724,15 @@ public static class WopDeltaEngine
     {
         if (plan.MissingCount > 0)
         {
-            var sample = string.Join(", ", Synthesizer.DescribeMissing(plan.FileItems).Take(5));
-            throw new InvalidOperationException($"无法执行版本更迭，缺少 {plan.MissingCount} 个必需文件。示例：{sample}");
+            var sample = string.Join(WtSynthLocalization.ListSeparator, Synthesizer.DescribeMissing(plan.FileItems).Take(5));
+            throw new InvalidOperationException(L.F("core.err.cannot_migrate_missing", plan.MissingCount, sample));
         }
 
         var sw = System.Diagnostics.Stopwatch.StartNew();
         using var instance = InstanceTransaction.Open(plan.TargetDirectory, create: true);
-        SystemGuards.EnsureNoLockingProcesses(instance.Root, "WOP 版本更迭");
+        SystemGuards.EnsureNoLockingProcesses(instance.Root, "op.migrate");
         if (await instance.RecoverAsync())
-            throw new InvalidOperationException("已恢复上次中断的操作，请重新生成迁移计划后重试。");
+            throw new InvalidOperationException(L.T("core.err.recovered_replan_migrate"));
 
         var saves = SaveInheritanceManager.PlanChanges(plan.SourceDirectory, instance.Root, plan.SaveOptions, saveTemplateAssembly);
         string? backupPath = null;
@@ -750,7 +749,7 @@ public static class WopDeltaEngine
             .Concat(saves.Files).Append("wtsynth_state.json");
         var storage = new StorageTopology();
         bool keepRestorePoint = plan.IsInPlace && createRestorePoint;
-        await instance.PrepareAsync("WOP 版本更迭", paths, saves.Directories.Concat(Synthesizer.RuntimeDirectories),
+        await instance.PrepareAsync("op.migrate", paths, saves.Directories.Concat(Synthesizer.RuntimeDirectories),
             Synthesizer.SnapshotLinkCandidates(writes, saves.Files), writeBytes, ct,
             Synthesizer.TransactionDegree(storage, instance.Root, maxParallelism), recordHashes: keepRestorePoint);
         try
@@ -847,7 +846,7 @@ public static class WopDeltaEngine
     internal static void EnsureDeltaTargetHasPayload(string targetInputPath)
     {
         if (RecipeSerializer.IsStandaloneRecipePath(targetInputPath) && !Directory.Exists(targetInputPath))
-            throw new ArgumentException("目标版本需要实际文件。请选择目标 WOP 目录或 .wtpack 包，版本清单可作为源版本。", nameof(targetInputPath));
+            throw new ArgumentException(L.T("core.err.delta_target_needs_files"), nameof(targetInputPath));
     }
 
     public static bool IsSafeToDeleteOnMigration(string relPosix)

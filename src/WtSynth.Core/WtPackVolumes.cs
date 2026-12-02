@@ -134,7 +134,7 @@ public static class FileSystemHelper
 
         var m = Regex.Match(s, @"^(\d+(?:\.\d+)?)\s*(b|k|kb|kib|m|mb|mib|g|gb|gib)?$");
         if (!m.Success)
-            throw new ArgumentException($"无法解析分卷大小 \"{spec}\"。示例：auto、fat32、3800M、1900M、2G、0");
+            throw new ArgumentException(L.F("core.err.split_spec_invalid", spec));
 
         double num = double.Parse(m.Groups[1].Value, CultureInfo.InvariantCulture);
         string unit = m.Groups[2].Value;
@@ -144,13 +144,13 @@ public static class FileSystemHelper
             "k" or "kb" or "kib" => 1024.0,
             "m" or "mb" or "mib" => 1024.0 * 1024.0,
             "g" or "gb" or "gib" => 1024.0 * 1024.0 * 1024.0,
-            _ => throw new ArgumentException($"不支持的容量单位: {unit}")
+            _ => throw new ArgumentException(L.F("core.err.split_unit_unsupported", unit))
         };
 
         long bytes = (long)Math.Floor(num * mult);
         if (bytes == 0) return 0;
         if (bytes < MinSplitVolumeBytes)
-            throw new ArgumentException($"分卷大小不能小于 {Hashing.FormatBytes(MinSplitVolumeBytes)}（当前：{spec}）。");
+            throw new ArgumentException(L.F("core.err.split_too_small_spec", Hashing.FormatBytes(MinSplitVolumeBytes), spec));
 
         return bytes;
     }
@@ -181,7 +181,7 @@ public static class FileSystemHelper
     /// Validates that the target volume has enough free disk space (including a modest safety buffer)
     /// before starting a large write/synthesis/pack operation.
     /// </summary>
-    public static void EnsureSufficientDiskSpace(string targetPath, long requiredBytes, string operationName = "写入操作")
+    public static void EnsureSufficientDiskSpace(string targetPath, long requiredBytes, string? operationName = null)
     {
         if (requiredBytes <= 0) return;
         long? freeBytes = GetAvailableFreeSpaceBytes(targetPath);
@@ -196,8 +196,11 @@ public static class FileSystemHelper
         if (freeBytes.Value < needed)
         {
             string drive = Path.GetPathRoot(Path.GetFullPath(targetPath)) ?? targetPath;
+            string opLabel = string.IsNullOrWhiteSpace(operationName)
+                ? L.T("core.op.write")
+                : WtSynthLocalization.FormatOperationName(operationName);
             throw new IOException(
-                $"目标磁盘 ({drive}) 可用空间不足，无法执行{operationName}：需要约 {Hashing.FormatBytes(needed)}（含安全冗余），当前仅剩 {Hashing.FormatBytes(freeBytes.Value)}。请清理磁盘空间或更换目标路径。");
+                L.F("core.err.disk_space_insufficient", drive, opLabel, Hashing.FormatBytes(needed), Hashing.FormatBytes(freeBytes.Value)));
         }
     }
 }
@@ -308,7 +311,7 @@ public static class WtPackVolumeResolver
     public static WtPackSourceDescriptor Resolve(string inputPath)
     {
         if (string.IsNullOrWhiteSpace(inputPath))
-            throw new ArgumentException("Package path cannot be empty.", nameof(inputPath));
+            throw new ArgumentException(L.T("core.err.pack_path_empty"), nameof(inputPath));
 
         string full = Path.GetFullPath(inputPath);
 
@@ -330,13 +333,12 @@ public static class WtPackVolumeResolver
 
             using var zipStream = new SegmentedReadStream(rawDesc);
             var entry = ZipStoreLocator.FindWtPackEntry(zipStream)
-                ?? throw new InvalidDataException($"在压缩包 {Path.GetFileName(zipDisplay)} 中未找到 .wtpack 文件。");
+                ?? throw new InvalidDataException(L.F("core.err.zip_no_wtpack", Path.GetFileName(zipDisplay)));
 
             if (entry.CompressionMethod != 0)
             {
                 throw new InvalidDataException(
-                    $"压缩包 {Path.GetFileName(zipDisplay)} 内的 {entry.EntryName} 使用了压缩方式 (Method={entry.CompressionMethod})，无法直接随机寻址读取。" +
-                    $"请先使用“分卷拆分/合并/转换”功能（或 CLI 的 split-pack / merge-pack）将其流式转换为分卷 .wtpack.001 后直接使用（无需 4GB 临时文件）。");
+                    L.F("core.err.zip_compressed_unsupported", Path.GetFileName(zipDisplay), entry.EntryName, entry.CompressionMethod));
             }
 
             return new WtPackSourceDescriptor
@@ -451,13 +453,13 @@ public static class WtPackVolumeResolver
             return list;
         }
 
-        throw new FileNotFoundException($"找不到指定的离线包或分卷文件：{fullPath}", fullPath);
+        throw new FileNotFoundException(L.F("core.err.pack_file_not_found", fullPath), fullPath);
     }
 
     private static List<VolumeSegment> CollectNumberedVolumes(string dir, string prefix, string suffix, int digits)
     {
         if (!Directory.Exists(dir))
-            throw new DirectoryNotFoundException($"分卷目录不存在：{dir}");
+            throw new DirectoryNotFoundException(L.F("core.err.vol_dir_not_found", dir));
 
         // Scan directory for all matching volume numbers so we can detect missing gaps accurately
         var found = new SortedDictionary<int, string>();
@@ -480,7 +482,7 @@ public static class WtPackVolumeResolver
         }
 
         if (found.Count == 0)
-            throw new FileNotFoundException($"未在目录 {dir} 中找到以 \"{prefix}\" 开头的分卷文件。");
+            throw new FileNotFoundException(L.F("core.err.vol_prefix_not_found", dir, prefix));
 
         int maxVol = found.Keys.Max();
         var segments = new List<VolumeSegment>(found.Count);
@@ -492,13 +494,12 @@ public static class WtPackVolumeResolver
             {
                 string expectedName = $"{prefix}{i.ToString($"D{digits}", CultureInfo.InvariantCulture)}{suffix}";
                 string higherName = Path.GetFileName(found[maxVol]);
-                throw new InvalidDataException(
-                    $"分卷不完整：缺少第 {i} 卷 ({expectedName})，但目录下存在更高编号的分卷 ({higherName})。请确认所有分卷均已下载到同一目录。");
+                throw new InvalidDataException(L.F("core.err.vol_missing_part", i, expectedName, higherName));
             }
 
             long len = new FileInfo(volPath).Length;
             if (len <= 0)
-                throw new InvalidDataException($"分卷文件为空（0 字节）：{volPath}");
+                throw new InvalidDataException(L.F("core.err.vol_empty", volPath));
 
             segments.Add(new VolumeSegment(volPath, logicalOffset, len));
             logicalOffset += len;
@@ -735,7 +736,7 @@ public sealed class SegmentedReadStream : Stream
             _ => throw new ArgumentOutOfRangeException(nameof(origin))
         };
         if (target < 0 || target > _logicalLength)
-            throw new IOException($"Attempted to seek outside logical .wtpack bounds ({target} / {_logicalLength}).");
+            throw new IOException(L.F("core.err.seek_out_of_bounds", target, _logicalLength));
         _pos = target;
         return _pos;
     }
@@ -825,7 +826,7 @@ public sealed class SegmentedReadStream : Stream
             else
                 return mid;
         }
-        throw new IOException($"Logical offset {rawPos} falls outside available volume segments.");
+        throw new IOException(L.F("core.err.offset_outside_segments", rawPos));
     }
 
     private FileStream EnsureSegmentStream(int segIdx, string filePath)
@@ -904,7 +905,7 @@ internal sealed class RandomAccessSegmentedStream : Stream
             _ => throw new ArgumentOutOfRangeException(nameof(origin))
         };
         if (target < 0 || target > _logicalLength)
-            throw new IOException($"Attempted to seek outside logical .wtpack bounds ({target} / {_logicalLength}).");
+            throw new IOException(L.F("core.err.seek_out_of_bounds", target, _logicalLength));
         _pos = target;
         return _pos;
     }
@@ -993,7 +994,7 @@ internal sealed class RandomAccessSegmentedStream : Stream
                 return mid;
             }
         }
-        throw new IOException($"Logical offset {rawPos} falls outside available volume segments.");
+        throw new IOException(L.F("core.err.offset_outside_segments", rawPos));
     }
 
     public override void Flush() { }
@@ -1027,7 +1028,7 @@ public sealed class SegmentedWriteStream : Stream
         int bufferSize = 1024 * 1024)
     {
         if (maxVolumeBytes > 0 && maxVolumeBytes < FileSystemHelper.MinSplitVolumeBytes)
-            throw new ArgumentOutOfRangeException(nameof(maxVolumeBytes), $"分卷大小不能小于 {Hashing.FormatBytes(FileSystemHelper.MinSplitVolumeBytes)}。");
+            throw new ArgumentOutOfRangeException(nameof(maxVolumeBytes), L.F("core.err.split_too_small", Hashing.FormatBytes(FileSystemHelper.MinSplitVolumeBytes)));
 
         _basePackPath = WtPackVolumeResolver.NormalizeBasePackPath(outputPath);
         _maxVolumeBytes = maxVolumeBytes;
@@ -1285,7 +1286,7 @@ public static class WtPackVolumeTools
 
         // Guard against overwriting input volumes in-place while streaming!
         if (inBase.Equals(outBase, StringComparison.OrdinalIgnoreCase))
-            throw new InvalidOperationException("输出路径不能与输入源包相同，请选择不同的文件名或目录。");
+            throw new InvalidOperationException(L.T("core.err.output_same_as_input"));
 
         bool isZip = WtPackVolumeResolver.IsZipOrSplitZipPath(fullIn);
         long expectedOutputBytes = 0;
@@ -1310,9 +1311,9 @@ public static class WtPackVolumeTools
             long? fsLimit = FileSystemHelper.GetMaxSingleFileBytes(outBase);
             if (fsLimit.HasValue && maxVolumeBytes > fsLimit.Value)
             {
-                string fmt = FileSystemHelper.GetDriveFormat(outBase) ?? "当前文件系统";
+                string fmt = FileSystemHelper.GetDriveFormat(outBase) ?? L.T("core.common.current_fs");
                 throw new InvalidOperationException(
-                    $"目标文件系统 ({fmt}) 单文件上限为 {Hashing.FormatBytes(fsLimit.Value)}，所选分卷大小 ({Hashing.FormatBytes(maxVolumeBytes)}) 超出限制，请调小分卷大小（如 3800 MB）。");
+                    L.F("core.err.pack_fs_split_limit", fmt, Hashing.FormatBytes(fsLimit.Value), Hashing.FormatBytes(maxVolumeBytes)));
             }
         }
 
@@ -1327,12 +1328,12 @@ public static class WtPackVolumeTools
                 using var zipRawStream = new SegmentedReadStream(rawInDesc, useAsync: true);
                 using var archive = new ZipArchive(zipRawStream, ZipArchiveMode.Read, leaveOpen: false);
                 var wtEntry = archive.Entries.FirstOrDefault(e => e.FullName.EndsWith(".wtpack", StringComparison.OrdinalIgnoreCase))
-                    ?? throw new InvalidDataException($"在压缩包 {Path.GetFileName(inDisplay)} 中未找到 .wtpack 文件。");
+                    ?? throw new InvalidDataException(L.F("core.err.zip_no_wtpack", Path.GetFileName(inDisplay)));
 
                 expectedOutputBytes = wtEntry.Length;
                 sourceDesc = $"{Path.GetFileName(inDisplay)} -> {wtEntry.FullName}";
                 CheckSingleFileFsLimit(maxFsFile, expectedOutputBytes, outBase);
-                FileSystemHelper.EnsureSufficientDiskSpace(outBase, expectedOutputBytes, "转换/拆分补丁包");
+                FileSystemHelper.EnsureSufficientDiskSpace(outBase, expectedOutputBytes, L.T("core.op.convert_split"));
 
                 await using var entryStream = wtEntry.Open();
                 using var writer = new SegmentedWriteStream(outBase, maxVolumeBytes, keepSingleVolumePlainName);
@@ -1346,9 +1347,10 @@ public static class WtPackVolumeTools
                 // Validate input framing before copying. Probing encrypted packs does not require a password.
                 var headerInfo = WtPackReader.Probe(fullIn);
                 expectedOutputBytes = headerInfo.PackageFileSize;
-                sourceDesc = $"{Path.GetFileName(inDisplay)} ({inSegments.Count} 卷{(headerInfo.IsEncrypted ? ", 已加密" : "")})";
+                string encTag = headerInfo.IsEncrypted ? $", {L.T("core.common.encrypted")}" : "";
+                sourceDesc = L.F("core.pack.volumes_desc", Path.GetFileName(inDisplay), inSegments.Count, encTag);
                 CheckSingleFileFsLimit(maxFsFile, expectedOutputBytes, outBase);
-                FileSystemHelper.EnsureSufficientDiskSpace(outBase, expectedOutputBytes, maxVolumeBytes > 0 ? "拆分补丁包" : "合并补丁包");
+                FileSystemHelper.EnsureSufficientDiskSpace(outBase, expectedOutputBytes, maxVolumeBytes > 0 ? L.T("core.op.split_pack") : L.T("core.op.merge_pack"));
 
                 using var srcStream = new SegmentedReadStream(rawInDesc, useAsync: true, bufferSize: 1024 * 1024);
                 using var writer = new SegmentedWriteStream(outBase, maxVolumeBytes, keepSingleVolumePlainName);
@@ -1378,9 +1380,9 @@ public static class WtPackVolumeTools
     {
         if (maxFsFile.HasValue && expectedBytes > maxFsFile.Value)
         {
-            string fmt = FileSystemHelper.GetDriveFormat(outBase) ?? "当前文件系统";
+            string fmt = FileSystemHelper.GetDriveFormat(outBase) ?? L.T("core.common.current_fs");
             throw new InvalidOperationException(
-                $"目标磁盘文件系统 ({fmt}) 单文件上限为 {Hashing.FormatBytes(maxFsFile.Value)}，无法写入 {Hashing.FormatBytes(expectedBytes)} 的单文件 .wtpack。请改用分卷模式（例如 3800 MB）或更换 NTFS / exFAT 分区。");
+                L.F("core.err.fs_single_file_limit", fmt, Hashing.FormatBytes(maxFsFile.Value), Hashing.FormatBytes(expectedBytes)));
         }
     }
 

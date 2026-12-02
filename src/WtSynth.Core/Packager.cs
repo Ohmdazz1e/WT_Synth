@@ -25,7 +25,7 @@ public sealed class PackBuildResult
 
 /// <summary>
 /// Builds a deduplicated .wtpack archive (single-file or multi-volume split) covering 1+ WOP recipes
-/// against 0+ reference online War Thunder directories.
+/// against reference War Thunder directories and version manifests.
 /// Supports ReuseMode.SmallerSizeAllMatching (skip any exact-matching online asset),
 /// ReuseMode.BetterCompatibilityModelsOnly (only skip exact-matching 3D model/texture .grp/.dxp.bin assets),
 /// and ReuseMode.AbsoluteCompatibilityStandalone (pack 100% of required files with zero online dependency).
@@ -45,12 +45,15 @@ public static class Packager
         DiffRetentionSelection? diffSelection = null,
         IProgress<ProgressUpdate>? progress = null,
         CancellationToken ct = default,
+        IReadOnlyList<string>? referenceManifestPaths = null,
         int maxParallelism = 0)
     {
         if (wopSources.Count == 0)
-            throw new ArgumentException("At least one WOP source is required.", nameof(wopSources));
+            throw new ArgumentException(L.T("core.err.pack_need_source"), nameof(wopSources));
 
         var sw = System.Diagnostics.Stopwatch.StartNew();
+        var referenceManifests = await PackReferenceManifest.LoadAllAsync(referenceManifestPaths, reuseMode, ct);
+        int referenceCount = referenceOnlinePools.Count + referenceManifests.Count;
         var objectsToPack = new Dictionary<string, (string SourceFilePath, long Size, string SampleRelPath)>(StringComparer.OrdinalIgnoreCase);
         var effectiveRecipes = new List<RecipeDocument>(wopSources.Count);
 
@@ -99,7 +102,7 @@ public static class Packager
                 // In AbsoluteCompatibilityStandalone mode, ALL files are bundled independently for 100% cross-major-version compatibility!
                 bool eligibleForOnlineReuse = Classification.IsEligibleForOnlineReuse(entry, reuseMode);
 
-                if (eligibleForOnlineReuse && referenceOnlinePools.Count > 0)
+                if (eligibleForOnlineReuse && referenceCount > 0 && referenceManifests.All(manifest => manifest.Matches(entry)))
                 {
                     bool allPoolsHaveExact = true;
                     foreach (var pool in referenceOnlinePools)
@@ -125,7 +128,7 @@ public static class Packager
                 {
                     string srcPath = Path.Combine(goldenRoot, entry.RelPath.Replace('/', Path.DirectorySeparatorChar));
                     if (!File.Exists(srcPath))
-                        throw new FileNotFoundException($"Golden WOP file missing during pack: {srcPath}");
+                        throw new FileNotFoundException(L.F("core.err.golden_file_missing", srcPath));
                     objectsToPack[entry.Sha256] = (srcPath, entry.Size, entry.RelPath);
                 }
             }
@@ -153,7 +156,7 @@ public static class Packager
         long estimatedMinOutBytes = compressionLevel == CompressionLevel.NoCompression
             ? totalRaw
             : (long)(totalRaw * 0.45);
-        FileSystemHelper.EnsureSufficientDiskSpace(outputPackPath, estimatedMinOutBytes, "打包补丁包");
+        FileSystemHelper.EnsureSufficientDiskSpace(outputPackPath, estimatedMinOutBytes, L.T("core.op.pack"));
 
         string primaryOutput = Path.GetFullPath(outputPackPath);
         List<string> outputVolumes = new();
@@ -164,7 +167,7 @@ public static class Packager
             .ToList();
         var pools = referenceOnlinePools.Select(pool => pool.Sources).ToArray();
         var fingerprints = new WtPackCompression.BaseFingerprints();
-        bool allowDelta = reuseMode == ReuseMode.SmallerSizeAllMatching && pools.Length > 0;
+        bool allowDelta = reuseMode == ReuseMode.SmallerSizeAllMatching && pools.Length > 0 && referenceManifests.Count == 0;
         bool useV3 = compressionLevel != CompressionLevel.NoCompression && packInputs.Any(item =>
             WtPackCompression.IsMap(item.SampleRelPath) ||
             (allowDelta && WtPackCompression.CanEncodeDelta(item.SampleRelPath, item.Size)));

@@ -55,7 +55,7 @@ internal sealed class InstanceTransaction : IDisposable
         }
         catch (IOException ex) when ((ex.HResult & 0xffff) is 32 or 33 or 11)
         {
-            throw new IOException($"Another WtSynth operation is using this instance: {root}", ex);
+            throw new IOException(L.F("core.err.instance_in_use", root), ex);
         }
     }
 
@@ -63,7 +63,7 @@ internal sealed class InstanceTransaction : IDisposable
 
     internal async Task<bool> RecoverAsync()
     {
-        if (_journal != null) throw new InvalidOperationException("An operation is already active.");
+        if (_journal != null) throw new InvalidOperationException(L.T("core.err.op_already_active"));
         foreach (string retired in Directory.EnumerateDirectories(Storage, "discard_*"))
             if (Guid.TryParseExact(Path.GetFileName(retired)["discard_".Length..], "N", out _))
                 TryDeleteRetired(retired);
@@ -87,7 +87,7 @@ internal sealed class InstanceTransaction : IDisposable
     internal async Task PrepareAsync(string operation, IEnumerable<string> paths, IEnumerable<string> directories,
         ISet<string>? linkCandidates, long writeBytes, CancellationToken ct, int ioDegree = 1, bool recordHashes = false)
     {
-        if (HasPending) throw new InvalidOperationException("Recover the interrupted operation first.");
+        if (HasPending) throw new InvalidOperationException(L.T("core.err.recover_pending_first"));
         _writtenHashes.Clear();
         _ioDegree = ioDegree;
         RecordHashes = recordHashes;
@@ -99,7 +99,7 @@ internal sealed class InstanceTransaction : IDisposable
             {
                 if (directoryPaths.ContainsKey(part)) break;
                 string path = InstancePaths.Resolve(Root, part);
-                if (File.Exists(path)) throw new IOException($"A file blocks the required directory: {path}");
+                if (File.Exists(path)) throw new IOException(L.F("core.err.file_blocks_dir", path));
                 directoryPaths.TryAdd(part, Directory.Exists(path));
                 int slash = part.LastIndexOf('/');
                 part = slash >= 0 ? part[..slash] : null;
@@ -113,7 +113,7 @@ internal sealed class InstanceTransaction : IDisposable
         {
             ct.ThrowIfCancellationRequested();
             string path = InstancePaths.Resolve(Root, relative);
-            if (Directory.Exists(path)) throw new IOException($"A directory blocks the required file: {path}");
+            if (Directory.Exists(path)) throw new IOException(L.F("core.err.dir_blocks_file", path));
             int slash = relative.LastIndexOf('/');
             if (slash >= 0) AddDirectories(relative[..slash]);
 
@@ -206,7 +206,7 @@ internal sealed class InstanceTransaction : IDisposable
     {
         string relative = InstancePaths.Relative(Root, destination);
         if (!_files.Contains(relative))
-            throw new IOException($"The source changed after planning its write to: {destination}");
+            throw new IOException(L.F("core.err.source_changed_write", destination));
         InstancePaths.Resolve(Root, relative);
     }
 
@@ -214,20 +214,20 @@ internal sealed class InstanceTransaction : IDisposable
     {
         string relative = InstancePaths.Relative(Root, destination);
         if (!_directories.Contains(relative))
-            throw new IOException($"The source changed after planning its directory: {destination}");
+            throw new IOException(L.F("core.err.source_changed_dir", destination));
         InstancePaths.Resolve(Root, relative);
     }
 
     internal void StartWriting()
     {
-        var journal = (_journal ?? throw new InvalidOperationException("No prepared operation.")) with { Started = true };
+        var journal = (_journal ?? throw new InvalidOperationException(L.T("core.err.no_prepared_op"))) with { Started = true };
         InstancePaths.WriteJson(Path.Combine(Active, JournalName), journal);
         _journal = journal;
     }
 
     internal async Task<string?> CommitAsync(bool keep, CancellationToken ct, string? consume = null, bool safety = false)
     {
-        var journal = _journal ?? throw new InvalidOperationException("No prepared operation.");
+        var journal = _journal ?? throw new InvalidOperationException(L.T("core.err.no_prepared_op"));
         string[]? discardedSnapshots = null;
         if (keep)
         {
@@ -296,11 +296,11 @@ internal sealed class InstanceTransaction : IDisposable
                     && await InstancePaths.HashAsync(target, CancellationToken.None) == file.BeforeHash)
                     continue;
                 if (await InstancePaths.HashAsync(snapshot, CancellationToken.None) != file.BeforeHash)
-                    throw new InvalidDataException($"The recovery copy has been modified: {snapshot}");
+                    throw new InvalidDataException(L.F("core.err.recovery_copy_modified", snapshot));
                 InstancePaths.Replace(snapshot, target);
             }
             else if (!File.Exists(target) || await InstancePaths.HashAsync(target, CancellationToken.None) != file.BeforeHash)
-                throw new IOException($"The recovery copy is missing: {file.Path}. Recovery data: {Active}");
+                throw new IOException(L.F("core.err.recovery_copy_missing", file.Path, Active));
             ApplyMetadata(target, file);
         }
         RestoreDirectories(journal.Directories);
@@ -391,7 +391,7 @@ internal sealed class InstanceTransaction : IDisposable
     {
         InstancePaths.RejectReparsePoint(Points);
         InstancePaths.ValidateRelative(id);
-        if (id.Contains('/')) throw new InvalidDataException("Invalid restore point ID.");
+        if (id.Contains('/')) throw new InvalidDataException(L.T("core.err.invalid_restore_point_id"));
         string path = Path.Combine(Points, id);
         InstancePaths.RejectReparsePoint(path);
         return path;
@@ -404,9 +404,9 @@ internal sealed class InstanceTransaction : IDisposable
         InstancePaths.RejectReparsePoint(manifest);
         using var stream = File.OpenRead(manifest);
         var journal = JsonSerializer.Deserialize<MutationJournal>(stream, RecipeSerializer.JsonOptions)
-            ?? throw new InvalidDataException($"Missing operation journal: {path}");
+            ?? throw new InvalidDataException(L.F("core.err.missing_journal", path));
         InstancePaths.ValidateRelative(journal.Id);
-        if (journal.Id.Contains('/')) throw new InvalidDataException("Invalid recovery journal ID.");
+        if (journal.Id.Contains('/')) throw new InvalidDataException(L.T("core.err.invalid_journal_id"));
         return journal;
     }
 
@@ -437,9 +437,9 @@ internal sealed class InstanceTransaction : IDisposable
     {
         var history = History().ToArray();
         int index = Array.FindIndex(history, entry => entry.Id == id);
-        if (index < 0) throw new InvalidOperationException($"Restore point not found: {id}");
+        if (index < 0) throw new InvalidOperationException(L.F("core.err.restore_point_not_found", id));
         if (!cascadeOlder && index != history.Length - 1)
-            throw new InvalidOperationException("Deleting this restore point requires deleting older points in the same chain.");
+            throw new InvalidOperationException(L.T("core.err.delete_restore_chain"));
         foreach (var journal in history.Skip(index).Reverse())
             Retire(PointPath(journal.Id));
     }
@@ -454,9 +454,9 @@ internal sealed class InstanceTransaction : IDisposable
 
     private MutationJournal Latest(string? id)
     {
-        var latest = History().FirstOrDefault() ?? throw new InvalidOperationException("No restore points exist.");
+        var latest = History().FirstOrDefault() ?? throw new InvalidOperationException(L.T("core.err.no_restore_points"));
         if (id != null && id != latest.Id)
-            throw new InvalidOperationException($"Roll back the latest restore point first: {latest.Id}");
+            throw new InvalidOperationException(L.F("core.err.rollback_latest_first", latest.Id));
         return latest;
     }
 
@@ -479,7 +479,7 @@ internal sealed class InstanceTransaction : IDisposable
         var journal = Latest(id);
         string point = PointPath(journal.Id);
         int degree = new StorageTopology().ForPath(Root).SeekPenalty == true ? 1 : 2;
-        await PrepareAsync("Rollback", journal.Files.Select(f => f.Path), journal.Directories.Select(d => d.Path),
+        await PrepareAsync("op.rollback", journal.Files.Select(f => f.Path), journal.Directories.Select(d => d.Path),
             null, journal.Files.Sum(f => f.Size), ct, degree);
         try
         {
@@ -488,11 +488,11 @@ internal sealed class InstanceTransaction : IDisposable
             var conflicts = journal.Files.Where(file => current[file.Path].BeforeHash != file.AfterHash)
                 .Select(file => file.Path).ToArray();
             if (conflicts.Contains("wtsynth_state.json", InstancePaths.Comparer))
-                throw new InvalidOperationException("The current synthesis receipt does not match the latest restore point.");
+                throw new InvalidOperationException(L.T("core.err.receipt_mismatch"));
             if (expectedConflicts != null && !new HashSet<string>(expectedConflicts, InstancePaths.Comparer).SetEquals(conflicts))
-                throw new InvalidOperationException("The files changed after the preview. Review the rollback again.");
+                throw new InvalidOperationException(L.T("core.err.rollback_changed_after_preview"));
             if (conflicts.Length > 0 && !acceptConflicts)
-                throw new InvalidOperationException($"Files changed after the operation. Review the rollback preview first: {string.Join(", ", conflicts.Take(8))}");
+                throw new InvalidOperationException(L.F("core.err.rollback_conflicts", string.Join(WtSynthLocalization.ListSeparator, conflicts.Take(8))));
 
             var originals = new (MutationFile File, string? Staged)[journal.Files.Length];
             await Parallel.ForEachAsync(Enumerable.Range(0, journal.Files.Length), IoOptions(ct), async (index, token) =>
@@ -510,7 +510,7 @@ internal sealed class InstanceTransaction : IDisposable
                     1, FileOptions.Asynchronous))
                 {
                     string hash = await InstancePaths.CopyAndHashAsync(original, copy, file.Size, token);
-                    if (hash != file.BeforeHash) throw new InvalidDataException($"Damaged restore point file: {file.Path}");
+                    if (hash != file.BeforeHash) throw new InvalidDataException(L.F("core.err.damaged_restore_file", file.Path));
                     copy.Flush(flushToDisk: true);
                 }
                 originals[index] = (file, staged);
@@ -590,7 +590,7 @@ public static class RestorePoints
     public static async Task<RollbackPreview> PreviewAsync(string wopDir, string? id = null, CancellationToken ct = default)
     {
         using var instance = InstanceTransaction.Open(wopDir);
-        if (instance.HasPending) throw new InvalidOperationException("Recover the interrupted operation first.");
+        if (instance.HasPending) throw new InvalidOperationException(L.T("core.err.recover_pending_first"));
         return await instance.PreviewAsync(id, ct);
     }
 
@@ -607,14 +607,14 @@ public static class RestorePoints
     {
         ArgumentOutOfRangeException.ThrowIfNegative(retain);
         using var instance = InstanceTransaction.Open(wopDir);
-        if (instance.HasPending) throw new InvalidOperationException("Recover the interrupted operation first.");
+        if (instance.HasPending) throw new InvalidOperationException(L.T("core.err.recover_pending_first"));
         return instance.Prune(retain);
     }
 
     public static void Delete(string wopDir, string id, bool cascadeOlder = false)
     {
         using var instance = InstanceTransaction.Open(wopDir);
-        if (instance.HasPending) throw new InvalidOperationException("Recover the interrupted operation first.");
+        if (instance.HasPending) throw new InvalidOperationException(L.T("core.err.recover_pending_first"));
         instance.DeletePoint(id, cascadeOlder);
     }
 }

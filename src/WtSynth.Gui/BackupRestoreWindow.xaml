@@ -1,7 +1,8 @@
 <Window x:Class="WtSynth.Gui.BackupRestoreWindow"
         xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-        Title="选择还原范围" Width="490" SizeToContent="Height" MaxHeight="565"
+        xmlns:loc="clr-namespace:WtSynth.Gui.Localization"
+        Title="{loc:Tr gui.restore_win.title}" Width="520" SizeToContent="Height" MaxHeight="565"
         WindowStartupLocation="CenterOwner" ResizeMode="NoResize">
     <StackPanel Margin="16">
         <ItemsControl x:Name="Scopes">
@@ -12,14 +13,14 @@
                 <DataTemplate><CheckBox Content="{Binding Label}" IsChecked="{Binding Selected}" Margin="0,0,13,8"/></DataTemplate>
             </ItemsControl.ItemTemplate>
         </ItemsControl>
-        <TextBlock x:Name="AccountLabel" Text="选择账号可单独还原，并保留当前活动账号设置。" TextWrapping="Wrap" Margin="0,8,0,5"/>
+        <TextBlock x:Name="AccountLabel" Text="{loc:Tr gui.restore_win.account_hint}" TextWrapping="Wrap" Margin="0,8,0,5"/>
         <ListBox x:Name="Accounts" SelectionMode="Multiple" MinHeight="65" MaxHeight="125"
-                 SelectionChanged="AccountsChanged" AutomationProperties.Name="要还原的账号"/>
-        <CheckBox x:Name="CleanScope" Content="删除所选范围中归档没有的文件" Margin="0,12,0,5"/>
-        <CheckBox x:Name="SafetyBackup" IsChecked="True" Content="还原前先备份当前内容" Margin="0,0,0,12"/>
+                 SelectionChanged="AccountsChanged" AutomationProperties.Name="{loc:Tr gui.restore_win.a11y.accounts}"/>
+        <CheckBox x:Name="CleanScope" Content="{loc:Tr gui.restore_win.clean_scope}" Margin="0,12,0,5"/>
+        <CheckBox x:Name="SafetyBackup" IsChecked="True" Content="{loc:Tr gui.restore_win.safety_backup}" Margin="0,0,0,12"/>
         <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
-            <Button IsCancel="True" Content="取消" MinWidth="75" Padding="8,5" Margin="0,0,8,0"/>
-            <Button IsDefault="True" Style="{StaticResource PrimaryButton}" Content="查看差异" MinWidth="86" Padding="10,5" MinHeight="30" Click="Confirm"/>
+            <Button IsCancel="True" Content="{loc:Tr gui.common.cancel}" MinWidth="80" Padding="10,5" Margin="0,0,8,0"/>
+            <Button IsDefault="True" Style="{StaticResource PrimaryButton}" Content="{loc:Tr gui.restore_win.btn.preview}" MinWidth="96" Padding="12,5" MinHeight="30" Click="Confirm"/>
         </StackPanel>
     </StackPanel>
 </Window>

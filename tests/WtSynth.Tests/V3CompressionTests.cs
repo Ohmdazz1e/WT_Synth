@@ -175,6 +175,13 @@ internal static partial class Program
             At(root, "multiple-versions.wtpack"));
         using var shared = WtPackReader.Open(multiSource.OutputPath);
         Check(Entry(shared, recipe, PatchPath).DeltaBase == null, "Each reference pool must provide the same exact base");
+
+        string manifestPath = At(root, "online.wtrecipe.br");
+        await RecipeSerializer.ExportPackReferenceManifestAsync(online, manifestPath);
+        var withManifest = await Packager.BuildPackageAsync([(recipe, target)], [pool], At(root, "with-manifest.wtpack"),
+            referenceManifestPaths: [manifestPath]);
+        using var manifestPack = WtPackReader.Open(withManifest.OutputPath);
+        Check(Entry(manifestPack, recipe, PatchPath).DeltaBase == null, "Manifest references keep changed files independently decodable");
     }
 
     private static async Task V3SegmentedUiAndSound(string root)

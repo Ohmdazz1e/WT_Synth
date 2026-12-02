@@ -53,8 +53,13 @@ internal static partial class Program
             (nameof(ParallelLargePack), ParallelLargePack),
             (nameof(V3MigrationAndRecovery), V3MigrationAndRecovery),
             (nameof(V3OnlinePackage), V3OnlinePackage),
+            (nameof(OnlinePackReferenceManifest), OnlinePackReferenceManifest),
+            (nameof(OfflineDecalCacheBundled), OfflineDecalCacheBundled),
             (nameof(V3SegmentedUiAndSound), V3SegmentedUiAndSound),
-            (nameof(IgnoreBackupStorage), IgnoreBackupStorage)
+            (nameof(IgnoreBackupStorage), IgnoreBackupStorage),
+            (nameof(LocalizationCatalogParity), LocalizationCatalogParity),
+            (nameof(ExternalLocalePackInterface), ExternalLocalePackInterface),
+            (nameof(LocalizationCoreDualCultureSmoke), LocalizationCoreDualCultureSmoke)
         ];
         int failed = 0;
         foreach (var test in tests.Where(test => filter == null || test.Name.Contains(filter, StringComparison.OrdinalIgnoreCase)))
@@ -77,6 +82,138 @@ internal static partial class Program
             }
         }
         return failed == 0 ? 0 : 1;
+    }
+
+    private static async Task OnlinePackReferenceManifest(string root)
+    {
+        string original = At(root, "online");
+        string modified = At(root, "modified-wop");
+        const string model = "client/content/common.grp";
+        const string changed = "client/content/changed.grp";
+        const string core = "client/aces.vromfs.bin";
+        Put(original, "content/common.grp", "same");
+        Put(original, "content/changed.grp", "old");
+        Put(original, "aces.vromfs.bin", "core");
+        Put(original, "Replays/private.wrpl", "private");
+        Put(modified, model, "same");
+        Put(modified, changed, "new");
+        Put(modified, core, "core");
+
+        string manifestPath = At(root, "online.wtrecipe.br");
+        var manifest = await RecipeSerializer.ExportPackReferenceManifestAsync(original, manifestPath);
+        Check(manifest.Files.Count == 3 && manifest.Files.Any(file => file.RelPath == model), "Online paths are normalized for WOP");
+
+        var recipe = await RecipeSerializer.IngestOfflineDirectoryAsync(modified);
+        var scan = await DiffFileManager.ScanOnlinePackDiffsAsync([modified], [], ReuseMode.SmallerSizeAllMatching, false,
+            referenceManifestPaths: [manifestPath]);
+        Check(scan.UnchangedOrMatchedCount == 1 && scan.Items.All(file => file.RelPath != model), "Preview excludes reusable manifest file");
+        Check(scan.Items.Single(file => file.RelPath == changed).Category == DiffFileCategory.ContentDiff, "Same-size changes require matching SHA-256");
+
+        var build = await Packager.BuildPackageAsync([(recipe, modified)], [], At(root, "online.wtpack"),
+            referenceManifestPaths: [manifestPath]);
+        Check(build.SkippedByDonorCount == 1 && build.PackedUniqueObjects == 2, "Manifest reuse keeps changed files and required core files");
+        var pool = new DonorPool();
+        await pool.AddDonorDirectoryAsync(original);
+        using var pack = WtPackReader.Open(build.OutputPath);
+        string output = At(root, "output");
+        var plan = Synthesizer.BuildPlan(recipe, pool, pack, output);
+        await Synthesizer.ExecuteAsync(plan, pack);
+        Equal(output, model, "same");
+        Equal(output, changed, "new");
+
+        string wopOriginal = At(root, "original-wop");
+        Put(wopOriginal, model, "old model");
+        Put(wopOriginal, "Save/account/private.db", "private");
+        string wopManifestPath = At(root, "original-wop.wtrecipe.br");
+        var wopManifest = await RecipeSerializer.ExportPackReferenceManifestAsync(wopOriginal, wopManifestPath);
+        Check(wopManifest.Files.Count == 1 && wopManifest.Files[0].RelPath == model, "WOP manifests exclude personal saves");
+        string jsonPath = At(root, "original-wop.wtrecipe.json");
+        RecipeSerializer.SaveJson(wopManifest, jsonPath);
+        var mixed = await Packager.BuildPackageAsync([(recipe, modified)], [pool], At(root, "mixed.wtpack"),
+            referenceManifestPaths: [manifestPath, jsonPath]);
+        Check(mixed.SkippedByDonorCount == 0 && mixed.PackedUniqueObjects == 3, "Reuse requires a match in every reference");
+
+        var standalone = await Packager.BuildPackageAsync([(recipe, modified)], [], At(root, "standalone.wtpack"),
+            reuseMode: ReuseMode.AbsoluteCompatibilityStandalone, referenceManifestPaths: [manifestPath]);
+        Check(standalone.SkippedByDonorCount == 0 && standalone.PackedUniqueObjects == 3, "Standalone strategy packs all files independently");
+    }
+
+    private static async Task OfflineDecalCacheBundled(string root)
+    {
+        Check(!Classification.ShouldSkipWopDirectory("client/cache"), "client/cache must be traversed for content/");
+        Check(!Classification.ShouldSkipWopDirectory("client/cache/content"), "client/cache/content must be traversed");
+        Check(!Classification.ShouldSkipWopDirectory("client/cache/content/22"), "client/cache/content buckets must be traversed");
+        Check(Classification.ShouldSkipWopDirectory("client/cache/browser"), "client/cache/browser must stay skipped");
+        Check(Classification.ShouldSkipWopDirectory("client/cache/vpacks"), "client/cache/vpacks must stay skipped");
+        Check(!Classification.ShouldExcludeDuringIngest("client/cache/content/22/sample.ddsx"), "Decal DDSx must be included");
+        Check(Classification.ShouldExcludeDuringIngest("client/cache/dx12.cache"), "GPU cache files must stay excluded");
+        Check(Classification.ShouldExcludeDuringIngest("client/cache/browser/LocalPrefs.json"), "Browser cache must stay excluded");
+
+        string golden = At(root, "golden-wop");
+        string onlineWithCache = At(root, "online-with-cache");
+        string onlineClean = At(root, "online-clean");
+        const string decal = "client/cache/content/22/5ngysrvpdn2xlokom6ca4u55krt3yy-67a.ddsx";
+        const string sharedAsset = "client/content/common.grp";
+
+        Put(golden, decal, "DDSx-decal-bytes");
+        Put(golden, sharedAsset, "shared-model");
+        Put(golden, "client/cache/dx12.cache", "gpu-cache");
+        Put(golden, "client/cache/browser/LocalPrefs.json", "browser-cache");
+        Put(onlineWithCache, "cache/content/22/5ngysrvpdn2xlokom6ca4u55krt3yy-67a.ddsx", "DDSx-decal-bytes");
+        Put(onlineWithCache, "content/common.grp", "shared-model");
+        Put(onlineClean, "content/common.grp", "shared-model");
+
+        var recipe = await RecipeSerializer.IngestOfflineDirectoryAsync(golden);
+        Check(recipe.Files.Count == 2, $"Expected 2 ingested files, got {recipe.Files.Count}");
+        var decalEntry = recipe.Files.Single(f => f.RelPath == decal);
+        Check(decalEntry.Role == FileRole.ClientCore, "Decal cache files must be ClientCore");
+        Check(!Classification.IsEligibleForOnlineReuse(decalEntry, ReuseMode.SmallerSizeAllMatching),
+            "Decal cache files must never be skipped against an online donor");
+
+        var refPool = new DonorPool();
+        await refPool.AddDonorDirectoryAsync(onlineWithCache);
+        var build = await Packager.BuildPackageAsync([(recipe, golden)], [refPool], At(root, "wop.wtpack"),
+            reuseMode: ReuseMode.SmallerSizeAllMatching);
+        Check(build.SkippedByDonorCount == 1 && build.PackedUniqueObjects == 1,
+            "Only shared online model may be skipped; decal DDSx must be bundled in .wtpack");
+
+        var userPool = new DonorPool();
+        await userPool.AddDonorDirectoryAsync(onlineClean);
+        string synthTarget = At(root, "synth-out");
+        using (var reader = WtPackReader.Open(build.OutputPath))
+        {
+            var plan = Synthesizer.BuildPlan(recipe, userPool, reader, synthTarget, ReuseMode.SmallerSizeAllMatching);
+            Check(plan.MissingCount == 0, "Synthesis against clean online donor must resolve bundled decal DDSx");
+            await Synthesizer.ExecuteAsync(plan, reader);
+        }
+        Equal(synthTarget, decal, "DDSx-decal-bytes");
+        Equal(synthTarget, sharedAsset, "shared-model");
+        Check(!File.Exists(At(synthTarget, "client/cache/dx12.cache")), "Runtime GPU cache must not be synthesized");
+
+        var verifyOk = await Verifier.VerifyDirectoryAsync(recipe, synthTarget, VerifyMode.FullSha256);
+        Check(verifyOk.IsHealthy, "Synthesized WOP with decal cache must pass full verification");
+        File.Delete(At(synthTarget, decal));
+        var verifyMissing = await Verifier.VerifyDirectoryAsync(recipe, synthTarget, VerifyMode.Quick);
+        Check(verifyMissing.Items.Count(i => i.Status == VerifyStatus.Missing) == 1,
+            "Deleting decal DDSx must be detected as missing");
+
+        // Delta migration from old WOP (without decals) adds decal DDSx and preserves local runtime caches
+        string oldWop = At(root, "old-wop");
+        Put(oldWop, sharedAsset, "shared-model");
+        Put(oldWop, "client/cache/dx12.cache", "user-gpu-cache");
+        Put(oldWop, "client/cache/browser/LocalPrefs.json", "user-browser-cache");
+        var deltaBuild = await WopDeltaEngine.BuildDeltaPackageAsync(oldWop, golden, At(root, "delta.wtpack"));
+        Check(deltaBuild.AddedCount == 1 && deltaBuild.PackedUniqueObjects == 1,
+            "Delta patch from decal-less WOP must pack added decal DDSx");
+        using (var deltaReader = WtPackReader.Open(deltaBuild.OutputPath))
+        {
+            var deltaPlan = WopDeltaEngine.BuildMigrationPlan(deltaReader, new DonorPool(), oldWop, oldWop,
+                diffSelection: new DiffRetentionSelection { CleanAllLocalExtraFiles = true });
+            await WopDeltaEngine.ApplyMigrationAsync(deltaPlan, deltaReader);
+        }
+        Equal(oldWop, decal, "DDSx-decal-bytes");
+        Equal(oldWop, "client/cache/dx12.cache", "user-gpu-cache");
+        Equal(oldWop, "client/cache/browser/LocalPrefs.json", "user-browser-cache");
     }
 
     private static async Task ArchiveRoundTrip(string root)

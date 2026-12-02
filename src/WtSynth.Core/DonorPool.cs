@@ -256,7 +256,7 @@ public sealed class DonorPool
     {
         string root = Path.GetFullPath(directoryPath);
         if (!Directory.Exists(root))
-            throw new DirectoryNotFoundException($"Donor directory not found: {root}");
+            throw new DirectoryNotFoundException(L.F("core.err.donor_not_found", root));
 
         bool isWopRoot = Directory.Exists(Path.Combine(root, "client"))
             && (File.Exists(Path.Combine(root, "WarThunderOffline.exe"))
@@ -482,7 +482,7 @@ public sealed class DonorPool
         => !string.IsNullOrEmpty(volA) && !string.IsNullOrEmpty(volB)
            && volA.Equals(volB, StringComparison.OrdinalIgnoreCase);
 
-    private static void EnumerateOnlineDonor(
+    internal static void EnumerateOnlineDonor(
         string onlineRoot,
         string currentDir,
         List<(string WopRelPath, string FullPath, long Size, long MtimeTicks)> output)

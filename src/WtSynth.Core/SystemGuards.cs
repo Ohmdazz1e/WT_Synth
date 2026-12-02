@@ -91,10 +91,14 @@ public static class SystemGuards
     /// (e.g. aces.exe, WarThunderOffline.exe, cefprocess.exe, bundled runtime python/backend).
     /// Throws a descriptive InvalidOperationException if any locking process is active.
     /// </summary>
-    public static void EnsureNoLockingProcesses(string targetDirectory, string operationName = "修改目录")
+    public static void EnsureNoLockingProcesses(string targetDirectory, string? operationName = null)
     {
         if (string.IsNullOrWhiteSpace(targetDirectory) || !Directory.Exists(targetDirectory))
             return;
+
+        string opLabel = string.IsNullOrWhiteSpace(operationName)
+            ? L.T("core.op.modify_dir")
+            : WtSynthLocalization.FormatOperationName(operationName);
 
         string dirPrefix = Path.GetFullPath(targetDirectory)
             .TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar)
@@ -132,9 +136,8 @@ public static class SystemGuards
 
         if (locking.Count > 0)
         {
-            string list = string.Join("、", locking.Distinct(StringComparer.OrdinalIgnoreCase).Take(6));
-            throw new InvalidOperationException(
-                $"检测到目标目录内仍有程序正在运行（{list}），无法安全执行{operationName}。\n请先完全关闭游戏客户端与离线启动器/后台进程后再重试。");
+            string list = string.Join(WtSynthLocalization.ListSeparator, locking.Distinct(StringComparer.OrdinalIgnoreCase).Take(6));
+            throw new InvalidOperationException(L.F("core.err.locking_processes", list, opLabel));
         }
     }
 

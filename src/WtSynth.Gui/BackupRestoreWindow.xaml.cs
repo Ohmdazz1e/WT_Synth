@@ -38,7 +38,7 @@ public partial class BackupRestoreWindow : Window
         var scopes = _choices.Where(choice => choice.Selected).Aggregate(BackupScope.None, (mask, item) => mask | item.Scope);
         if (scopes == BackupScope.None)
         {
-            MessageBox.Show(this, "请选择要还原的资产分组。", Title, MessageBoxButton.OK, MessageBoxImage.Information);
+            MessageBox.Show(this, L.T("gui.restore_win.err.select_scope"), Title, MessageBoxButton.OK, MessageBoxImage.Information);
             return;
         }
         var accounts = Accounts.SelectedItems.Cast<string>().ToArray();

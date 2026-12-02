@@ -1,5 +1,6 @@
 using System.Windows;
 using System.Windows.Media.Imaging;
+using WtSynth.Gui.Localization;
 
 namespace WtSynth.Gui;
 
@@ -13,4 +14,10 @@ public partial class App : Application
     });
 
     public static BitmapFrame WindowIcon => EmbeddedIcon.Value;
+
+    protected override void OnStartup(StartupEventArgs e)
+    {
+        LocalizationManager.Instance.Initialize(e.Args);
+        base.OnStartup(e);
+    }
 }

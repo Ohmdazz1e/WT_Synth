@@ -119,36 +119,38 @@ public sealed class DiffRetentionSelection
     public string FormatSummary(DiffScanContext context)
     {
         if (!HasExplicitFileChoices && ExcludePatterns.Count == 0 && KeepPatterns.Count == 0 && !KeepAllDeletedFiles && !CleanAllLocalExtraFiles)
-            return "未定制（使用默认差异策略）";
+            return L.T("core.diff.summary.default");
 
         var parts = new List<string>();
         if (TotalScannedDiffCount > 0)
-            parts.Add($"已扫描 {TotalScannedDiffCount} 项");
+            parts.Add(L.F("core.diff.summary.scanned", TotalScannedDiffCount));
 
         if (context == DiffScanContext.OnlinePackCreation)
         {
-            if (ExcludedRelPaths.Count > 0) parts.Add($"排除 {ExcludedRelPaths.Count} 个");
-            if (ForceIncludeOptionalRelPaths.Count > 0) parts.Add($"特选可选 {ForceIncludeOptionalRelPaths.Count} 个");
-            if (ExcludePatterns.Count > 0) parts.Add($"排除规则 {ExcludePatterns.Count} 条");
+            if (ExcludedRelPaths.Count > 0) parts.Add(L.F("core.diff.summary.excluded", ExcludedRelPaths.Count));
+            if (ForceIncludeOptionalRelPaths.Count > 0) parts.Add(L.F("core.diff.summary.optional", ForceIncludeOptionalRelPaths.Count));
+            if (ExcludePatterns.Count > 0) parts.Add(L.F("core.diff.summary.exclude_rules", ExcludePatterns.Count));
         }
         else if (context == DiffScanContext.DeltaPackCreation)
         {
-            if (ExcludedRelPaths.Count > 0) parts.Add($"排除新增/修改 {ExcludedRelPaths.Count} 个");
-            if (KeepLocalRelPaths.Count > 0) parts.Add($"保留源/旧文件 {KeepLocalRelPaths.Count} 个");
-            if (KeepAllDeletedFiles) parts.Add("保留全部废弃文件");
-            if (ExcludePatterns.Count > 0) parts.Add($"排除规则 {ExcludePatterns.Count} 条");
+            if (ExcludedRelPaths.Count > 0) parts.Add(L.F("core.diff.summary.delta_excluded", ExcludedRelPaths.Count));
+            if (KeepLocalRelPaths.Count > 0) parts.Add(L.F("core.diff.summary.delta_keep_src", KeepLocalRelPaths.Count));
+            if (KeepAllDeletedFiles) parts.Add(L.T("core.diff.summary.delta_keep_all_deleted"));
+            if (ExcludePatterns.Count > 0) parts.Add(L.F("core.diff.summary.exclude_rules", ExcludePatterns.Count));
         }
         else
         {
-            if (KeepLocalRelPaths.Count > 0) parts.Add($"保留本地/旧文件 {KeepLocalRelPaths.Count} 个");
-            if (DeleteLocalExtraRelPaths.Count > 0) parts.Add($"清理多余 {DeleteLocalExtraRelPaths.Count} 个");
-            if (ExcludedRelPaths.Count > 0) parts.Add($"跳过新增 {ExcludedRelPaths.Count} 个");
-            if (KeepAllDeletedFiles) parts.Add("保留全部旧文件");
-            if (CleanAllLocalExtraFiles) parts.Add("清理本地多余文件");
-            if (KeepPatterns.Count > 0) parts.Add($"保留规则 {KeepPatterns.Count} 条");
+            if (KeepLocalRelPaths.Count > 0) parts.Add(L.F("core.diff.summary.mig_keep_local", KeepLocalRelPaths.Count));
+            if (DeleteLocalExtraRelPaths.Count > 0) parts.Add(L.F("core.diff.summary.mig_clean_extra", DeleteLocalExtraRelPaths.Count));
+            if (ExcludedRelPaths.Count > 0) parts.Add(L.F("core.diff.summary.mig_skip_added", ExcludedRelPaths.Count));
+            if (KeepAllDeletedFiles) parts.Add(L.T("core.diff.summary.mig_keep_all_deleted"));
+            if (CleanAllLocalExtraFiles) parts.Add(L.T("core.diff.summary.mig_clean_all_extra"));
+            if (KeepPatterns.Count > 0) parts.Add(L.F("core.diff.summary.keep_rules", KeepPatterns.Count));
         }
 
-        return parts.Count > 0 ? "已定制：" + string.Join(" · ", parts) : "已扫描（维持默认选择）";
+        return parts.Count > 0
+            ? L.F("core.diff.summary.custom_prefix", string.Join(" · ", parts))
+            : L.T("core.diff.summary.scanned_default");
     }
 }
 
@@ -292,7 +294,7 @@ public static class DiffFileManager
     }
 
     /// <summary>
-    /// Scans diff files for Online Pack Creation (WOP directory vs Reference Online War Thunder directories).
+    /// Scans WOP files against reference directories and version manifests for Online Pack Creation.
     /// </summary>
     public static async Task<DiffScanResult> ScanOnlinePackDiffsAsync(
         IReadOnlyList<string> wopDirs,
@@ -308,8 +310,10 @@ public static class DiffFileManager
         string? excludePatternText = null,
         int maxParallelism = 0,
         IProgress<ProgressUpdate>? progress = null,
-        CancellationToken ct = default)
+        CancellationToken ct = default,
+        IReadOnlyList<string>? referenceManifestPaths = null)
     {
+        var referenceManifests = await PackReferenceManifest.LoadAllAsync(referenceManifestPaths, reuseMode, ct);
         var wopSources = new List<(RecipeDocument Recipe, string GoldenDir)>();
         for (int i = 0; i < wopDirs.Count; i++)
         {
@@ -349,6 +353,7 @@ public static class DiffFileManager
 
         var patterns = ParsePatterns(excludePatternText);
         var itemsByPath = new Dictionary<string, DiffFileEntry>(StringComparer.OrdinalIgnoreCase);
+        int referenceCount = onlinePools.Count + referenceManifests.Count;
         int matchedCount = 0;
         long matchedBytes = 0;
 
@@ -362,18 +367,16 @@ public static class DiffFileManager
                 bool isInfantry = entry.Role == FileRole.OptionalDlc
                     && string.Equals(entry.OptionalGroup, Classification.OptionalGroupInfantry, StringComparison.OrdinalIgnoreCase);
 
-                bool allPoolsHaveExact = onlinePools.Count > 0;
-                bool anyPoolHasPath = false;
-                if (onlinePools.Count > 0)
+                bool allPoolsHaveExact = referenceCount > 0 && referenceManifests.All(manifest => manifest.Matches(entry));
+                bool anyPoolHasPath = referenceManifests.Any(manifest => manifest.HasRelPath(entry.RelPath));
+                foreach (var pool in onlinePools)
                 {
-                    foreach (var pool in onlinePools)
+                    if (pool.HasRelPath(entry.RelPath)) anyPoolHasPath = true;
+                    if (allPoolsHaveExact)
                     {
-                        if (pool.HasRelPath(entry.RelPath)) anyPoolHasPath = true;
-                        if (allPoolsHaveExact)
-                        {
-                            var (match, _) = pool.FindBestMatch(entry, targetVolumeRoot: null, verifyFullSha256: false);
-                            if (match == null) allPoolsHaveExact = false;
-                        }
+                        var (match, _) = pool.FindBestMatch(entry, targetVolumeRoot: null,
+                            verifyFullSha256: WtPackCompression.IsSegmentDeltaPath(entry.RelPath));
+                        if (match == null) allPoolsHaveExact = false;
                     }
                 }
 
@@ -397,29 +400,29 @@ public static class DiffFileManager
                 {
                     cat = DiffFileCategory.OptionalDlc;
                     defaultKeep = includeOptionalInfantry;
-                    notes = allPoolsHaveExact ? "可选步兵(联机版已有)" : "可选步兵(WOP差异)";
+                    notes = allPoolsHaveExact ? L.T("core.diff.note.opt_in_ref") : L.T("core.diff.note.opt_wop_diff");
                 }
                 else if (allPoolsHaveExact && !eligibleForOnlineReuse)
                 {
                     cat = DiffFileCategory.CompatForced;
                     defaultKeep = true;
                     notes = reuseMode == ReuseMode.AbsoluteCompatibilityStandalone
-                        ? "绝对兼容模式：独立全量打入（跨大版本零依赖）"
-                        : "与联机版一致，兼容模式独立打入";
+                        ? L.T("core.diff.note.abs_standalone")
+                        : L.T("core.diff.note.compat_forced");
                 }
                 else if (anyPoolHasPath)
                 {
                     cat = DiffFileCategory.ContentDiff;
                     defaultKeep = true;
-                    notes = "与联机版内容不同";
+                    notes = L.T("core.diff.note.content_diff");
                 }
                 else
                 {
                     cat = reuseMode == ReuseMode.AbsoluteCompatibilityStandalone ? DiffFileCategory.CompatForced : DiffFileCategory.WopOnly;
                     defaultKeep = true;
                     notes = reuseMode == ReuseMode.AbsoluteCompatibilityStandalone
-                        ? "绝对兼容模式：全量独立打入（不依赖联机版）"
-                        : (onlinePools.Count == 0 ? "未指定联机版（全量打入）" : "WOP 独有文件");
+                        ? L.T("core.diff.note.abs_no_online")
+                        : (referenceCount == 0 ? L.T("core.diff.note.no_ref") : L.T("core.diff.note.wop_only"));
                 }
 
                 bool keep = defaultKeep;
@@ -457,7 +460,7 @@ public static class DiffFileManager
         {
             Context = DiffScanContext.OnlinePackCreation,
             SourceVersion = wopSources.FirstOrDefault().Recipe.WopVersion,
-            HeaderSummary = $"WOP ({wopDirs.Count} 个目录) vs 联机版 ({onlineDirs.Count} 个参考) · 已复用联机版 {matchedCount} 个文件 ({Hashing.FormatBytes(matchedBytes)})",
+            HeaderSummary = L.F("core.diff.header.online", wopDirs.Count, onlinePools.Count, referenceManifests.Count, matchedCount, Hashing.FormatBytes(matchedBytes)),
             Items = items,
             UnchangedOrMatchedCount = matchedCount,
             UnchangedOrMatchedBytes = matchedBytes,
@@ -532,8 +535,8 @@ public static class DiffFileManager
             }
 
             string notes = existedInSource && srcFile != null
-                ? $"变更：{Hashing.FormatBytes(srcFile.Size)} → {Hashing.FormatBytes(dstFile.Size)}"
-                : "目标版本新增";
+                ? L.F("core.diff.note.delta_changed", Hashing.FormatBytes(srcFile.Size), Hashing.FormatBytes(dstFile.Size))
+                : L.T("core.diff.note.delta_added");
 
             items.Add(new DiffFileEntry
             {
@@ -570,7 +573,7 @@ public static class DiffFileManager
                     Sha256 = sf.Sha256,
                     Keep = keep,
                     DefaultKeep = defaultKeep,
-                    Notes = "目标版已移除（默认加入清理清单）"
+                    Notes = L.T("core.diff.note.delta_deleted")
                 });
             }
         }
@@ -586,7 +589,7 @@ public static class DiffFileManager
             Context = DiffScanContext.DeltaPackCreation,
             SourceVersion = srcRecipe.WopVersion,
             TargetVersion = dstRecipe.WopVersion,
-            HeaderSummary = $"版本对比：{srcRecipe.WopVersion} → {dstRecipe.WopVersion} · 未变文件 {unchangedCount} 个 ({Hashing.FormatBytes(unchangedBytes)})",
+            HeaderSummary = L.F("core.diff.header.delta", srcRecipe.WopVersion, dstRecipe.WopVersion, unchangedCount, Hashing.FormatBytes(unchangedBytes)),
             Items = items,
             UnchangedOrMatchedCount = unchangedCount,
             UnchangedOrMatchedBytes = unchangedBytes,
@@ -614,11 +617,11 @@ public static class DiffFileManager
     {
         string wopRoot = Path.GetFullPath(currentWopDir).TrimEnd(Path.DirectorySeparatorChar);
         if (!Directory.Exists(wopRoot))
-            throw new DirectoryNotFoundException($"当前 WOP 目录不存在: {wopRoot}");
+            throw new DirectoryNotFoundException(L.F("core.err.wop_dir_not_found", wopRoot));
 
         using var reader = WtPackReader.Open(patchOrPackPath, packPassword);
         var targetRecipe = reader.GetEmbeddedRecipes().FirstOrDefault()
-            ?? throw new InvalidDataException($"补丁包中未包含目标版本配方: {patchOrPackPath}");
+            ?? throw new InvalidDataException(L.F("core.err.pack_missing_target_recipe", patchOrPackPath));
 
         var deletedSet = reader.DeletedPaths
             .Where(WopDeltaEngine.IsSafeToDeleteOnMigration)
@@ -690,8 +693,8 @@ public static class DiffFileManager
                             Keep = keep,
                             DefaultKeep = defaultKeep,
                             Notes = entry.Role == FileRole.UserInit
-                                ? $"用户配置文件差异（本地 {Hashing.FormatBytes(fi.Length)}）"
-                                : $"本地 {Hashing.FormatBytes(fi.Length)} → 目标 {Hashing.FormatBytes(entry.Size)}"
+                                ? L.F("core.diff.note.mig_user_cfg", Hashing.FormatBytes(fi.Length))
+                                : L.F("core.diff.note.mig_modified", Hashing.FormatBytes(fi.Length), Hashing.FormatBytes(entry.Size))
                         };
                     }
                 }
@@ -717,7 +720,7 @@ public static class DiffFileManager
                         Sha256 = entry.Sha256,
                         Keep = keep,
                         DefaultKeep = defaultKeep,
-                        Notes = isInfantry ? "可选步兵新增文件" : "目标版本新增文件"
+                        Notes = isInfantry ? L.T("core.diff.note.mig_opt_added") : L.T("core.diff.note.mig_added")
                     };
                 }
 
@@ -763,7 +766,7 @@ public static class DiffFileManager
                     LocalFullPath = fullPath,
                     Keep = keep,
                     DefaultKeep = defaultKeep,
-                    Notes = "补丁包标记清理的旧版废弃文件"
+                    Notes = L.T("core.diff.note.mig_deleted")
                 });
             }
             else
@@ -784,7 +787,7 @@ public static class DiffFileManager
                     LocalFullPath = fullPath,
                     Keep = keep,
                     DefaultKeep = defaultKeep,
-                    Notes = "本地额外/自定义文件（不在目标版本清单中）"
+                    Notes = L.T("core.diff.note.mig_local_extra")
                 });
             }
         }
@@ -799,13 +802,13 @@ public static class DiffFileManager
             return sz != 0 ? sz : StringComparer.OrdinalIgnoreCase.Compare(a.RelPath, b.RelPath);
         });
 
-        string srcVer = reader.SourceWopVersion ?? "当前本地 WOP";
+        string srcVer = reader.SourceWopVersion ?? L.T("core.common.local_wop");
         return new DiffScanResult
         {
             Context = DiffScanContext.WopUpgradeMigration,
             SourceVersion = srcVer,
             TargetVersion = targetRecipe.WopVersion,
-            HeaderSummary = $"版本更迭差异扫描：{srcVer} → {targetRecipe.WopVersion} · 一致未变 {unchangedCount} 个文件 ({Hashing.FormatBytes(unchangedBytes)})",
+            HeaderSummary = L.F("core.diff.header.mig", srcVer, targetRecipe.WopVersion, unchangedCount, Hashing.FormatBytes(unchangedBytes)),
             Items = items,
             UnchangedOrMatchedCount = unchangedCount,
             UnchangedOrMatchedBytes = unchangedBytes
@@ -862,7 +865,7 @@ public static class DiffFileManager
         {
             using var reader = WtPackReader.Open(inputPath, packPassword);
             return reader.GetEmbeddedRecipes().FirstOrDefault()
-                ?? throw new InvalidDataException($"Source .wtpack contains no embedded recipe: {inputPath}");
+                ?? throw new InvalidDataException(L.F("core.err.src_pack_no_recipe", inputPath));
         }
         if (Directory.Exists(inputPath))
         {
@@ -875,6 +878,6 @@ public static class DiffFileManager
                     progress: progress,
                     ct: ct);
         }
-        throw new FileNotFoundException($"WOP path not found: {inputPath}");
+        throw new FileNotFoundException(L.F("core.err.wop_path_not_found", inputPath));
     }
 }

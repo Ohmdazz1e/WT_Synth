@@ -200,9 +200,9 @@ public static class Synthesizer
         bool existing = Directory.Exists(Path.Combine(root, "client"))
             || Directory.Exists(Path.Combine(root, "Save")) || File.Exists(Path.Combine(root, "wtsynth_state.json"));
         using var instance = InstanceTransaction.Open(root, create: true);
-        SystemGuards.EnsureNoLockingProcesses(instance.Root, "合成/修复 WOP");
+        SystemGuards.EnsureNoLockingProcesses(instance.Root, "op.synthesize");
         if (await instance.RecoverAsync())
-            throw new InvalidOperationException("已恢复上次中断的操作，请重新生成合成或修复计划后重试。");
+            throw new InvalidOperationException(L.T("core.err.recovered_replan_synth"));
         var saves = SaveInheritanceManager.PlanChanges(saveSource, instance.Root, saveOptions, saveTemplateAssembly);
         string? backupPath = existing && saveOptions?.BackupBeforeInPlaceUpgrade == true
             ? (await UserBackupManager.CreateAsync(instance, new BackupOptions(Trigger: BackupTrigger.PreUpgrade), progress, ct)).Path
@@ -222,7 +222,7 @@ public static class Synthesizer
         var writes = PlannedWrites(plan.Items).Where(item => !preserved.Contains(item)).ToArray();
         var links = SnapshotLinkCandidates(writes, saves.Files);
         bool keepRestorePoint = existing && createRestorePoint;
-        await instance.PrepareAsync("合成/修复 WOP",
+        await instance.PrepareAsync("op.synthesize",
             writes.Select(i => i.Entry.RelPath).Concat(saves.Files).Append("wtsynth_state.json"),
             saves.Directories.Concat(RuntimeDirectories), links,
             checked(plan.EstimatedDiskBytesNeeded + saves.WriteBytes), ct, TransactionDegree(storage, root, maxParallelism),
@@ -274,7 +274,7 @@ public static class Synthesizer
         issue = null;
         string? basePath = null;
         if (packed.RequiresV3 && packed.RawSize != entry.Size)
-            issue = $"{entry.RelPath}：补丁对象大小与配方不一致。";
+            issue = L.F("core.err.plan_obj_size_mismatch", entry.RelPath);
         else if (packed.DeltaBase is { } basis)
         {
             if (verifiedBases == null || !verifiedBases.TryGetValue(basis, out basePath))
@@ -283,7 +283,7 @@ public static class Synthesizer
                 if (verifiedBases != null) verifiedBases[basis] = basePath;
             }
             if (basePath == null)
-                issue = $"{entry.RelPath}：缺少匹配的差分基准 {basis.RelPath}（SHA-256 {basis.Sha256}）。";
+                issue = L.F("core.err.plan_missing_delta_base", entry.RelPath, basis.RelPath, basis.Sha256);
         }
         if (issue != null) return null;
         return new PlanItem
@@ -318,7 +318,7 @@ public static class Synthesizer
             string file = instance.WorkFile();
             await reader.ExtractObjectToFileAsync(item.Entry.Sha256, file, true, item.DeltaBasePath, token);
             if (new FileInfo(file).Length != item.Entry.Size)
-                throw new InvalidDataException($"Decoded object size differs from recipe: {item.Entry.RelPath}");
+                throw new InvalidDataException(L.F("core.err.decoded_size_mismatch", item.Entry.RelPath));
             decoded[item] = file;
             int completed = Interlocked.Increment(ref done);
             long completedBytes = Interlocked.Add(ref bytes, item.Entry.Size);
@@ -358,9 +358,9 @@ public static class Synthesizer
     {
         if (plan.MissingCount > 0)
         {
-            var sample = string.Join(", ", DescribeMissing(plan.Items).Take(5));
+            var sample = string.Join(WtSynthLocalization.ListSeparator, DescribeMissing(plan.Items).Take(5));
             throw new InvalidOperationException(
-                $"Cannot synthesize: {plan.MissingCount} required file(s) ({Hashing.FormatBytes(plan.MissingBytes)}) are unresolved. Examples: {sample}");
+                L.F("core.err.cannot_synthesize_missing", plan.MissingCount, Hashing.FormatBytes(plan.MissingBytes), sample));
         }
 
         // Guard against synthesizing directly into a genuine online War Thunder donor directory!
@@ -370,7 +370,7 @@ public static class Synthesizer
             if (d.IsWopRoot) continue; // Allow in-place upgrade/overwrite on an existing WOP directory
             string donorNorm = Path.GetFullPath(d.RootPath).TrimEnd(Path.DirectorySeparatorChar);
             if (targetNorm.Equals(donorNorm, StringComparison.OrdinalIgnoreCase))
-                throw new InvalidOperationException($"Refusing to overwrite online War Thunder directory directly: {targetNorm}");
+                throw new InvalidOperationException(L.F("core.err.refuse_overwrite_online", targetNorm));
         }
     }
 
@@ -450,7 +450,7 @@ public static class Synthesizer
                         if (preserved?.Contains(item) == true)
                         {
                             if (!CanPreserveHardlink(item, targetNorm, markHardlinksReadOnly))
-                                throw new IOException($"The existing hard link changed during synthesis: {item.Entry.RelPath}");
+                                throw new IOException(L.F("core.err.hardlink_changed", item.Entry.RelPath));
                             break;
                         }
                         string link = instance.WorkFile();
@@ -470,7 +470,7 @@ public static class Synthesizer
                                 Console.Error.WriteLine($"[warn] CreateHardLinkW failed (Win32 error {hlErr}) for {item.Entry.RelPath}; falling back to copy.");
                             }
                             // Fallback to copy if NTFS hardlink fails (e.g. non-NTFS FS or 1024-link limit)
-                            FileSystemHelper.EnsureSufficientDiskSpace(targetNorm, item.Entry.Size, "合成复制");
+                            FileSystemHelper.EnsureSufficientDiskSpace(targetNorm, item.Entry.Size, L.T("core.op.synth_copy"));
                             await CopyAndInstallAsync(item, link, destPath, token);
                         }
                         break;

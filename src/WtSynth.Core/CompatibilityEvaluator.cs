@@ -108,16 +108,17 @@ public sealed class CompatibilityCategoryStat
         {
             if (IsEstimated)
             {
-                if (PackAvailableFiles >= TotalFiles) return "包内全覆盖 (100%)";
-                return ClientMatchBytePct >= 95 ? "预计高兼容" : (ClientMatchBytePct >= 60 ? "预计部分差异" : "预计大面积失效");
+                if (PackAvailableFiles >= TotalFiles) return L.T("core.compat.status.est_pack_full");
+                return ClientMatchBytePct >= 95 ? L.T("core.compat.status.est_high")
+                    : (ClientMatchBytePct >= 60 ? L.T("core.compat.status.est_partial") : L.T("core.compat.status.est_broken"));
             }
             if (MissingFiles == 0)
             {
-                if (PackFilledGapFiles == 0) return "客户端全匹配";
-                if (ClientMatchedFiles == 0) return "包内全覆盖";
-                return "完全就绪 (混合补齐)";
+                if (PackFilledGapFiles == 0) return L.T("core.compat.status.exact_client_full");
+                if (ClientMatchedFiles == 0) return L.T("core.compat.status.exact_pack_full");
+                return L.T("core.compat.status.exact_mixed");
             }
-            return $"缺失 {MissingFiles} 项";
+            return L.F("core.compat.status.missing_n", MissingFiles);
         }
     }
 }
@@ -194,58 +195,81 @@ public sealed class CompatibilityReport
     public List<string> Recommendations { get; set; } = new();
     public List<MissingFileSample> TopMissingSamples { get; set; } = new();
 
+    private static string PadDisplayRight(string value, int width)
+    {
+        int cols = 0;
+        foreach (char ch in value)
+            cols += ch > 0x2E7F ? 2 : 1;
+        return cols >= width ? value : value + new string(' ', width - cols);
+    }
+
     public string FormatTextReport()
     {
         var sb = new StringBuilder();
-        string modeTag = EvaluationMode == CompatibilityEvaluationMode.ExactFileScan ? "逐文件精准实测" : "版本号快速预估";
-        sb.AppendLine($"================ WtSynth 版本兼容性评价报告 ({modeTag}) ================");
-        sb.AppendLine($"综合评级       : {Grade} 级 ({Score}/100 分) — {VerdictTitle}");
-        sb.AppendLine($"现有客户端     : {PrimaryClientSummary}");
-        sb.AppendLine($"目标 WOP 版本  : {TargetWopVersion} (引擎 {TargetEngineVersion})");
-        sb.AppendLine($"版本跨度判定   : {VersionRelationLabel}");
+        string modeTag = EvaluationMode == CompatibilityEvaluationMode.ExactFileScan
+            ? L.T("core.compat.mode.exact")
+            : L.T("core.compat.mode.quick");
+        sb.AppendLine(L.F("core.compat.report.title", modeTag));
+        sb.AppendLine(L.F("core.compat.report.grade", Grade, Score, VerdictTitle));
+        sb.AppendLine(L.F("core.compat.report.client", PrimaryClientSummary));
+        sb.AppendLine(L.F("core.compat.report.target", TargetWopVersion, TargetEngineVersion));
+        sb.AppendLine(L.F("core.compat.report.relation", VersionRelationLabel));
         if (HasPack)
         {
             string pMode = PackKind == Core.PackKind.WopDeltaPatch
-                ? $"升降级差分包 ({PackSourceWopVersion ?? "?"} → {TargetWopVersion})"
+                ? L.F("core.compat.report.pack_delta", PackSourceWopVersion ?? "?", TargetWopVersion)
                 : Classification.GetReuseModeDisplayName(PackReuseMode ?? ReuseMode.SmallerSizeAllMatching);
-            sb.AppendLine($"当前补丁包     : {pMode} | {PackObjectCount} 对象 ({Hashing.FormatBytes(PackFileSize)}) | 覆盖目标 {PackTotalCoverBytePct:F1}%");
+            sb.AppendLine(L.F("core.compat.report.pack_loaded", pMode, PackObjectCount, Hashing.FormatBytes(PackFileSize), PackTotalCoverBytePct));
         }
         else
         {
-            sb.AppendLine("当前补丁包     : 未加载 .wtpack（仅评估本地客户端原生兼容度）");
+            sb.AppendLine(L.T("core.compat.report.pack_none"));
         }
-        sb.AppendLine($"总必备资源     : {TotalRequiredFiles} 文件 ({Hashing.FormatBytes(TotalRequiredBytes)})");
+        sb.AppendLine(L.F("core.compat.report.required", TotalRequiredFiles, Hashing.FormatBytes(TotalRequiredBytes)));
         if (EvaluationMode == CompatibilityEvaluationMode.ExactFileScan)
         {
-            sb.AppendLine($"本地直接复用   : {DirectClientMatchFiles} 文件 ({Hashing.FormatBytes(DirectClientMatchBytes)}, {DirectClientMatchBytePct:F2}%)");
-            sb.AppendLine($"补丁包补齐差异 : {PackFilledGapFiles} 文件 ({Hashing.FormatBytes(PackFilledGapBytes)})");
-            sb.AppendLine($"最终可合成率   : {FinalReadyBytePct:F2}% 体积 / {FinalReadyFilePct:F2}% 文件 | 仍缺失: {MissingFiles} 文件 ({Hashing.FormatBytes(MissingBytes)})");
+            sb.AppendLine(L.F("core.compat.report.direct", DirectClientMatchFiles, Hashing.FormatBytes(DirectClientMatchBytes), DirectClientMatchBytePct));
+            sb.AppendLine(L.F("core.compat.report.filled", PackFilledGapFiles, Hashing.FormatBytes(PackFilledGapBytes)));
+            sb.AppendLine(L.F("core.compat.report.ready", FinalReadyBytePct, FinalReadyFilePct, MissingFiles, Hashing.FormatBytes(MissingBytes)));
         }
         else
         {
-            sb.AppendLine($"包内已自带覆盖 : {PackTotalCoverFiles} 文件 ({Hashing.FormatBytes(PackTotalCoverBytes)}, {PackTotalCoverBytePct:F2}%)");
+            sb.AppendLine(L.F("core.compat.report.pack_cover", PackTotalCoverFiles, Hashing.FormatBytes(PackTotalCoverBytes), PackTotalCoverBytePct));
         }
 
         sb.AppendLine();
-        sb.AppendLine("--- 分资产类别兼容性明细 ---");
-        sb.AppendLine($"{"资产类别",-26} | {"文件数",6} | {"总体积",10} | {(EvaluationMode == CompatibilityEvaluationMode.ExactFileScan ? "客户端匹配" : "预计匹配"),10} | {"包内覆盖",8} | {"状态"}");
-        sb.AppendLine(new string('-', 92));
+        sb.AppendLine(L.T("core.compat.report.sec_cat"));
+        string matchCol = EvaluationMode == CompatibilityEvaluationMode.ExactFileScan
+            ? L.T("core.compat.report.col_client_match")
+            : L.T("core.compat.report.col_est_match");
+        sb.AppendLine(
+            $"{PadDisplayRight(L.T("core.compat.report.col_cat"), 38)} | {PadDisplayRight(L.T("core.compat.report.col_files"), 6)} | " +
+            $"{PadDisplayRight(L.T("core.compat.report.col_size"), 10)} | {PadDisplayRight(matchCol, 12)} | " +
+            $"{PadDisplayRight(L.T("core.compat.report.col_pack_cover"), 8)} | {L.T("core.compat.report.col_status")}");
+        sb.AppendLine(new string('-', 104));
         foreach (var cat in Categories)
         {
-            sb.AppendLine($"{cat.CategoryName,-26} | {cat.TotalFiles,6} | {Hashing.FormatBytes(cat.TotalBytes),10} | {cat.ClientMatchBytePct,9:F1}% | {cat.PackAvailableBytePct,7:F1}% | {cat.StatusLabel}");
+            sb.AppendLine(
+                $"{PadDisplayRight(cat.CategoryName, 38)} | {cat.TotalFiles,6} | {Hashing.FormatBytes(cat.TotalBytes),10} | " +
+                $"{cat.ClientMatchBytePct,11:F1}% | {cat.PackAvailableBytePct,7:F1}% | {cat.StatusLabel}");
         }
 
         sb.AppendLine();
-        sb.AppendLine("--- 三档打包策略针对当前版本跨度的适配评估 ---");
+        sb.AppendLine(L.T("core.compat.report.sec_strategy"));
         foreach (var sp in StrategyProjections)
         {
-            sb.AppendLine($"  [{sp.ExpectedGrade}级 {sp.ExpectedScore,3}分] {sp.ModeName,-26} | {sp.Feasibility,-12} | {sp.Notes}");
+            sb.AppendLine(L.F("core.compat.report.strategy_row",
+                sp.ExpectedGrade,
+                sp.ExpectedScore,
+                PadDisplayRight(sp.ModeName, 34),
+                PadDisplayRight(sp.Feasibility, 18),
+                sp.Notes));
         }
 
         if (Recommendations.Count > 0)
         {
             sb.AppendLine();
-            sb.AppendLine("--- 诊断结论与建议 ---");
+            sb.AppendLine(L.T("core.compat.report.sec_rec"));
             foreach (string rec in Recommendations)
             {
                 sb.AppendLine($"  • {rec}");
@@ -255,10 +279,11 @@ public sealed class CompatibilityReport
         if (TopMissingSamples.Count > 0)
         {
             sb.AppendLine();
-            sb.AppendLine($"--- 体积最大的缺失文件示例 (共缺失 {MissingFiles} 个) ---");
+            sb.AppendLine(L.F("core.compat.report.sec_missing", MissingFiles));
+            string tag = L.T("core.compat.report.missing_tag");
             foreach (var sample in TopMissingSamples.Take(15))
             {
-                sb.AppendLine($"  [缺失] {sample.RelPath} ({Hashing.FormatBytes(sample.Size)}) [{sample.CategoryName}]");
+                sb.AppendLine($"  {tag} {sample.RelPath} ({Hashing.FormatBytes(sample.Size)}) [{sample.CategoryName}]");
             }
         }
         return sb.ToString();
@@ -325,35 +350,35 @@ public static class CompatibilityEvaluator
     {
         string low = entry.RelPath.ToLowerInvariant();
         if (entry.Role is FileRole.Shell or FileRole.UserInit || !low.StartsWith("client/"))
-            return ("shell", "离线壳与初始化配置 (Shell/UserInit)", "离线版独有文件，始终由补丁包提供", 90);
+            return ("shell", L.T("core.compat.cat.shell.name"), L.T("core.compat.cat.shell.note"), 90);
 
         if (entry.Role == FileRole.ClientCore || low.StartsWith("client/compiledshaders/"))
-            return ("core", "引擎核心与着色器 (ClientCore)", "每个小版本几乎必变，始终由补丁包提供", 60);
+            return ("core", L.T("core.compat.cat.core.name"), L.T("core.compat.cat.core.note"), 60);
 
         if (low.StartsWith("client/content.hq/") && low.EndsWith(".dxp.bin"))
-            return ("hq_tex", "高清贴图包 (content.hq .dxp.bin)", "同大版本 ~99.9% 稳定；跨 1 个大版本约 76% 保持不变", 10);
+            return ("hq_tex", L.T("core.compat.cat.hq_tex.name"), L.T("core.compat.cat.hq_tex.note"), 10);
 
         if (low.StartsWith("client/content/") && low.EndsWith(".dxp.bin"))
-            return ("base_tex", "基础贴图包 (content .dxp.bin)", "同大版本 ~99.9% 稳定；跨 1 个大版本约 59% 会重写", 20);
+            return ("base_tex", L.T("core.compat.cat.base_tex.name"), L.T("core.compat.cat.base_tex.note"), 20);
 
         if ((low.StartsWith("client/content/") || low.StartsWith("client/content.hq/")) && low.EndsWith(".grp"))
-            return ("models_grp", "3D 建模资产包 (.grp)", "同大版本 ~99.9% 稳定；跨大版本 ~94% 重烘焙失效", 30);
+            return ("models_grp", L.T("core.compat.cat.models_grp.name"), L.T("core.compat.cat.models_grp.note"), 30);
 
         if (low.StartsWith("client/sound/"))
-            return ("sound", "音效资源库 (sound/*.bank)", "高频热修区：几乎每月均有更新，小体积包极易失效", 40);
+            return ("sound", L.T("core.compat.cat.sound.name"), L.T("core.compat.cat.sound.note"), 40);
 
         if (low.StartsWith("client/levels/"))
-            return ("levels", "地图关卡文件 (levels/*.bin)", "极高频变动：同大版本跨 30+ 热修变动率 >98%", 50);
+            return ("levels", L.T("core.compat.cat.levels.name"), L.T("core.compat.cat.levels.note"), 50);
 
         if (low.StartsWith("client/win64/"))
-            return ("win64_dll", "运行库与驱动 DLL (win64)", "随 DLSS/XeSS/FSR/CEF 升级变动，高兼容包已内置", 65);
+            return ("win64_dll", L.T("core.compat.cat.win64_dll.name"), L.T("core.compat.cat.win64_dll.note"), 65);
 
         if (low.StartsWith("client/patch/")
             || ((low.StartsWith("client/content/") || low.StartsWith("client/content.hq/"))
                 && (low.EndsWith(".vromfs.bin") || low.EndsWith(".bin") || low.EndsWith(".rq2") || low.EndsWith(".ver"))))
-            return ("patch_idx", "热修补丁与索引头 (patch/grp_hdr)", "每次热修均可能变动，高兼容包已内置", 70);
+            return ("patch_idx", L.T("core.compat.cat.patch_idx.name"), L.T("core.compat.cat.patch_idx.note"), 70);
 
-        return ("ui_media", "界面/视频/语言包 (ui/video/locales)", "UI 高频变动，历史战役视频与语言包长期稳定", 80);
+        return ("ui_media", L.T("core.compat.cat.ui_media.name"), L.T("core.compat.cat.ui_media.note"), 80);
     }
 
     public static (VersionRelationKind Kind, string Label, int? MajorDelta, int? BuildDelta) AnalyzeVersionRelation(
@@ -363,7 +388,7 @@ public static class CompatibilityEvaluator
         string? packSourceWopVersion = null)
     {
         if (clients.Count == 0)
-            return (VersionRelationKind.NoLocalClient, "未配置本地游戏客户端", null, null);
+            return (VersionRelationKind.NoLocalClient, L.T("core.compat.rel.no_client"), null, null);
 
         if (packKind == PackKind.WopDeltaPatch && !string.IsNullOrWhiteSpace(packSourceWopVersion))
         {
@@ -373,13 +398,13 @@ public static class CompatibilityEvaluator
                 bool matches = wopClient.DetectedWopVersion.Contains(packSourceWopVersion, StringComparison.OrdinalIgnoreCase)
                     || packSourceWopVersion.Contains(wopClient.DetectedWopVersion, StringComparison.OrdinalIgnoreCase);
                 return matches
-                    ? (VersionRelationKind.WopDeltaMatched, $"WOP 差分起点匹配 ({wopClient.DetectedWopVersion} == {packSourceWopVersion})", 0, 0)
-                    : (VersionRelationKind.WopDeltaMismatch, $"WOP 差分起点不一致 (本地 {wopClient.DetectedWopVersion} vs 补丁要求 {packSourceWopVersion})", null, null);
+                    ? (VersionRelationKind.WopDeltaMatched, L.F("core.compat.rel.delta_matched", wopClient.DetectedWopVersion, packSourceWopVersion), 0, 0)
+                    : (VersionRelationKind.WopDeltaMismatch, L.F("core.compat.rel.delta_mismatch", wopClient.DetectedWopVersion, packSourceWopVersion), null, null);
             }
         }
 
         if (!WtEngineVersion.TryParse(targetEngineVersion, out var targetVer))
-            return (VersionRelationKind.UnknownVersion, $"目标引擎版本 ({targetEngineVersion}) 无法解析", null, null);
+            return (VersionRelationKind.UnknownVersion, L.F("core.compat.rel.target_unparsed", targetEngineVersion), null, null);
 
         // Pick the closest client version among all configured donors
         WtEngineVersion? bestVer = null;
@@ -401,7 +426,7 @@ public static class CompatibilityEvaluator
         }
 
         if (bestVer == null)
-            return (VersionRelationKind.UnknownVersion, $"未识别到本地客户端版本号（目标 {targetVer}）", null, null);
+            return (VersionRelationKind.UnknownVersion, L.F("core.compat.rel.client_unknown", targetVer), null, null);
 
         var cur = bestVer.Value;
         int majorDelta = cur.Major - targetVer.Major;
@@ -411,27 +436,27 @@ public static class CompatibilityEvaluator
         int absBuild = Math.Abs(buildDelta);
 
         if (cur.Epoch == targetVer.Epoch && absMajor == 0 && absMid == 0 && absBuild == 0)
-            return (VersionRelationKind.ExactSameVersion, $"完全同版本 ({cur} == {targetVer})", 0, 0);
+            return (VersionRelationKind.ExactSameVersion, L.F("core.compat.rel.exact", cur, targetVer), 0, 0);
 
         if (cur.Epoch == targetVer.Epoch && absMajor == 0)
         {
-            string dir = cur.CompareTo(targetVer) > 0 ? "本地更新" : "本地更旧";
+            string dir = cur.CompareTo(targetVer) > 0 ? L.T("core.compat.rel.dir_newer") : L.T("core.compat.rel.dir_older");
             if (absMid == 0 && absBuild <= 15)
-                return (VersionRelationKind.SameMajorClosePatch, $"同大版本近热修 ({cur} → {targetVer}，{dir} {absBuild} 个小版本)", 0, buildDelta);
+                return (VersionRelationKind.SameMajorClosePatch, L.F("core.compat.rel.close_patch", cur, targetVer, dir, absBuild), 0, buildDelta);
             if (absMid <= 1 && absBuild <= 60)
-                return (VersionRelationKind.SameMajorMidPatch, $"同大版本中跨度热修 ({cur} → {targetVer}，{dir} {absBuild} 个小版本)", 0, buildDelta);
-            return (VersionRelationKind.SameMajorFarPatch, $"同大版本长跨度热修 ({cur} → {targetVer}，{dir} {absBuild} 个小版本)", 0, buildDelta);
+                return (VersionRelationKind.SameMajorMidPatch, L.F("core.compat.rel.mid_patch", cur, targetVer, dir, absBuild), 0, buildDelta);
+            return (VersionRelationKind.SameMajorFarPatch, L.F("core.compat.rel.far_patch", cur, targetVer, dir, absBuild), 0, buildDelta);
         }
 
         // War Thunder major releases typically increment by 2 (e.g., 2.57 -> 2.59 -> 2.61 -> 2.63)
         if (cur.Epoch == targetVer.Epoch && absMajor <= 2)
         {
-            string dir = majorDelta > 0 ? "本地领先 1 个大版本" : "本地落后 1 个大版本";
-            return (VersionRelationKind.CrossMajorAdjacent, $"跨 1 个大版本 ({cur} → {targetVer}，{dir}，ΔMajor={majorDelta:+#;-#;0})", majorDelta, buildDelta);
+            string dir = majorDelta > 0 ? L.T("core.compat.rel.dir_ahead_one") : L.T("core.compat.rel.dir_behind_one");
+            return (VersionRelationKind.CrossMajorAdjacent, L.F("core.compat.rel.cross_one", cur, targetVer, dir, majorDelta), majorDelta, buildDelta);
         }
 
-        string farDir = cur.CompareTo(targetVer) > 0 ? "本地领先多个大版本" : "本地落后多个大版本";
-        return (VersionRelationKind.CrossMajorFar, $"跨多个大版本 ({cur} → {targetVer}，{farDir}，ΔMajor={majorDelta:+#;-#;0})", majorDelta, buildDelta);
+        string farDir = cur.CompareTo(targetVer) > 0 ? L.T("core.compat.rel.dir_ahead_many") : L.T("core.compat.rel.dir_behind_many");
+        return (VersionRelationKind.CrossMajorFar, L.F("core.compat.rel.cross_many", cur, targetVer, farDir, majorDelta), majorDelta, buildDelta);
     }
 
     /// <summary>
@@ -755,68 +780,70 @@ public static class CompatibilityEvaluator
         bool hasClient,
         RecipeDocument targetRecipe)
     {
-        string absSizeHint = $"约 {Hashing.FormatBytes((long)(targetRecipe.TotalBytes * 0.78))}~{Hashing.FormatBytes((long)(targetRecipe.TotalBytes * 0.88))} (支持自动分卷)";
+        string absSizeHint = L.F("core.compat.proj.abs_size_hint",
+            Hashing.FormatBytes((long)(targetRecipe.TotalBytes * 0.78)),
+            Hashing.FormatBytes((long)(targetRecipe.TotalBytes * 0.88)));
 
         var (sGrade, sScore, sFeas, sNote) = (!hasClient, hasHq, rel) switch
         {
-            (true, _, _) => (CompatibilityGrade.D, 0, "不可用", "需要同版本联机客户端作为素材底包"),
-            (false, false, _) => (CompatibilityGrade.D, 22, "缺高清包", "本地客户端缺少 content.hq，无法靠小体积包补全"),
-            (false, true, VersionRelationKind.ExactSameVersion) => (CompatibilityGrade.S, 95, "完美兼容", "与联机版同小版本，硬链接最多、体积最小 (~5 GB)"),
-            (false, true, VersionRelationKind.SameMajorClosePatch) => (CompatibilityGrade.A, 84, "大概率可用", "热修差较小，但若热修修改了音效/地图/索引头可能缺失少量文件"),
-            (false, true, VersionRelationKind.SameMajorMidPatch) => (CompatibilityGrade.B, 68, "热修脆弱", "同大版本中跨度热修中 sound/levels/patch 极易失效，建议实测或换高兼容包"),
-            (false, true, VersionRelationKind.SameMajorFarPatch) => (CompatibilityGrade.C, 48, "高失效风险", "长跨度热修下多类非建模文件几乎必然与打包时基准不一致"),
-            (false, true, VersionRelationKind.CrossMajorAdjacent) => (CompatibilityGrade.D, 18, "不兼容", "跨大版本下引擎/地图/音效及 ~94% 的 .grp 建模均失效"),
-            (false, true, VersionRelationKind.CrossMajorFar) => (CompatibilityGrade.D, 8, "完全不兼容", "跨多个大版本，绝大多数资源均无法匹配"),
-            _ => (CompatibilityGrade.B, 72, "待实测", "建议执行逐文件精准评估确认覆盖率")
+            (true, _, _) => (CompatibilityGrade.D, 0, L.T("core.compat.proj.feas.unavailable"), L.T("core.compat.proj.s.no_client")),
+            (false, false, _) => (CompatibilityGrade.D, 22, L.T("core.compat.proj.feas.no_hq"), L.T("core.compat.proj.s.no_hq")),
+            (false, true, VersionRelationKind.ExactSameVersion) => (CompatibilityGrade.S, 95, L.T("core.compat.proj.feas.perfect"), L.T("core.compat.proj.s.exact")),
+            (false, true, VersionRelationKind.SameMajorClosePatch) => (CompatibilityGrade.A, 84, L.T("core.compat.proj.feas.likely"), L.T("core.compat.proj.s.close")),
+            (false, true, VersionRelationKind.SameMajorMidPatch) => (CompatibilityGrade.B, 68, L.T("core.compat.proj.feas.fragile"), L.T("core.compat.proj.s.mid")),
+            (false, true, VersionRelationKind.SameMajorFarPatch) => (CompatibilityGrade.C, 48, L.T("core.compat.proj.feas.high_risk"), L.T("core.compat.proj.s.far")),
+            (false, true, VersionRelationKind.CrossMajorAdjacent) => (CompatibilityGrade.D, 18, L.T("core.compat.proj.feas.incompatible"), L.T("core.compat.proj.s.cross_one")),
+            (false, true, VersionRelationKind.CrossMajorFar) => (CompatibilityGrade.D, 8, L.T("core.compat.proj.feas.totally_incompatible"), L.T("core.compat.proj.s.cross_many")),
+            _ => (CompatibilityGrade.B, 72, L.T("core.compat.proj.feas.needs_scan"), L.T("core.compat.proj.s.other"))
         };
 
         var (cGrade, cScore, cFeas, cNote) = (!hasClient, hasHq, rel) switch
         {
-            (true, _, _) => (CompatibilityGrade.D, 0, "不可用", "仍需联机版提供 3D 建模与贴图 (.grp/.dxp.bin)"),
-            (false, false, _) => (CompatibilityGrade.D, 26, "缺高清包", "本地客户端缺少 content.hq (~45 GB 高清贴图)，无法合成"),
-            (false, true, VersionRelationKind.ExactSameVersion) => (CompatibilityGrade.S, 99, "完美兼容", "非建模文件全独立释放，彻底隔离联机版后续热修"),
-            (false, true, VersionRelationKind.SameMajorClosePatch) => (CompatibilityGrade.S, 98, "极高兼容", "同大版本热修不改 content 原包，兼容率 ~99.9%+"),
-            (false, true, VersionRelationKind.SameMajorMidPatch) => (CompatibilityGrade.S, 96, "极高兼容", "实测跨 30+ 小版本 .grp/.dxp.bin 兼容率 99.99%，强烈推荐"),
-            (false, true, VersionRelationKind.SameMajorFarPatch) => (CompatibilityGrade.A, 89, "高度兼容", "同大版本内长期有效，仅极少数热修回写原包时可能缺极个别文件"),
-            (false, true, VersionRelationKind.CrossMajorAdjacent) => (CompatibilityGrade.D, 25, "不兼容", "跨 1 个大版本时 .grp 建模 ~94% 重烘焙、贴图 ~24~59% 变动，预计缺 25~30 GB"),
-            (false, true, VersionRelationKind.CrossMajorFar) => (CompatibilityGrade.D, 12, "完全不兼容", "跨多个大版本，建模与贴图均大面积失效"),
-            _ => (CompatibilityGrade.A, 85, "待实测", "同大版本内推荐选择，建议执行逐文件精准评估")
+            (true, _, _) => (CompatibilityGrade.D, 0, L.T("core.compat.proj.feas.unavailable"), L.T("core.compat.proj.c.no_client")),
+            (false, false, _) => (CompatibilityGrade.D, 26, L.T("core.compat.proj.feas.no_hq"), L.T("core.compat.proj.c.no_hq")),
+            (false, true, VersionRelationKind.ExactSameVersion) => (CompatibilityGrade.S, 99, L.T("core.compat.proj.feas.perfect"), L.T("core.compat.proj.c.exact")),
+            (false, true, VersionRelationKind.SameMajorClosePatch) => (CompatibilityGrade.S, 98, L.T("core.compat.proj.feas.very_high"), L.T("core.compat.proj.c.close")),
+            (false, true, VersionRelationKind.SameMajorMidPatch) => (CompatibilityGrade.S, 96, L.T("core.compat.proj.feas.very_high"), L.T("core.compat.proj.c.mid")),
+            (false, true, VersionRelationKind.SameMajorFarPatch) => (CompatibilityGrade.A, 89, L.T("core.compat.proj.feas.high"), L.T("core.compat.proj.c.far")),
+            (false, true, VersionRelationKind.CrossMajorAdjacent) => (CompatibilityGrade.D, 25, L.T("core.compat.proj.feas.incompatible"), L.T("core.compat.proj.c.cross_one")),
+            (false, true, VersionRelationKind.CrossMajorFar) => (CompatibilityGrade.D, 12, L.T("core.compat.proj.feas.totally_incompatible"), L.T("core.compat.proj.c.cross_many")),
+            _ => (CompatibilityGrade.A, 85, L.T("core.compat.proj.feas.needs_scan"), L.T("core.compat.proj.c.other"))
         };
 
         string absNote = hasClient
-            ? "包内收录 100% 必需文件，跨任意大版本绝对成功；若合成时切至“更小体积”还可顺带硬链接复用本地未变贴图省空间"
-            : "包内收录 100% 必需文件，无需安装任何联机版客户端即可直接一键部署";
+            ? L.T("core.compat.proj.abs_note_with_client")
+            : L.T("core.compat.proj.abs_note_no_client");
 
         return
         [
             new StrategyCompatibilityProjection
             {
                 Mode = ReuseMode.SmallerSizeAllMatching,
-                ModeName = "更小的体积 (全复用)",
+                ModeName = L.T("core.compat.proj.smaller_mode"),
                 ExpectedGrade = sGrade,
                 ExpectedScore = sScore,
-                PackSizeHint = "最小 (~5 GB)",
+                PackSizeHint = L.T("core.compat.proj.smaller_size"),
                 Feasibility = sFeas,
                 Notes = sNote
             },
             new StrategyCompatibilityProjection
             {
                 Mode = ReuseMode.BetterCompatibilityModelsOnly,
-                ModeName = "更好的兼容性 (仅复用建模)",
+                ModeName = L.T("core.compat.proj.compat_mode"),
                 ExpectedGrade = cGrade,
                 ExpectedScore = cScore,
-                PackSizeHint = "中等 (~9.6 GB)",
+                PackSizeHint = L.T("core.compat.proj.compat_size"),
                 Feasibility = cFeas,
                 Notes = cNote
             },
             new StrategyCompatibilityProjection
             {
                 Mode = ReuseMode.AbsoluteCompatibilityStandalone,
-                ModeName = "绝对兼容性 (全量独立)",
+                ModeName = L.T("core.compat.proj.abs_mode"),
                 ExpectedGrade = CompatibilityGrade.S,
                 ExpectedScore = 100,
                 PackSizeHint = absSizeHint,
-                Feasibility = "100% 绝对兼容",
+                Feasibility = L.T("core.compat.proj.abs_feas"),
                 Notes = absNote
             }
         ];
@@ -832,13 +859,13 @@ public static class CompatibilityEvaluator
             report.Grade = CompatibilityGrade.S;
             report.Score = 100;
             report.CanSynthesize = true;
-            report.VerdictTitle = "绝对兼容 · 100% 独立可合成";
-            report.BannerSummary = $"[兼容性评价: S 级 · 100分] 绝对兼容！补丁包已完整收录 100% 必需文件 ({report.TotalRequiredFiles} 项)，支持跨任意大版本或无联机版直接合成。";
-            report.Recommendations.Add("当前加载的 .wtpack 包含目标版本 100% 必需对象，不受现有游戏客户端版本（含跨大版本）限制。");
+            report.VerdictTitle = L.T("core.compat.verdict.self_contained_title");
+            report.BannerSummary = L.F("core.compat.verdict.self_contained_banner", report.TotalRequiredFiles);
+            report.Recommendations.Add(L.T("core.compat.rec.self_contained"));
             if (report.SourceClients.Count > 0 && report.RequestedSynthReuseMode == ReuseMode.AbsoluteCompatibilityStandalone)
-                report.Recommendations.Add("提示：当前合成策略为【绝对兼容性】，将全量独立解压（0 硬链接）；若希望节省同盘 SSD 空间，可将合成策略切换为【更小的体积】，自动复用本地未变贴图并由独立包补齐全部跨版本差异。");
+                report.Recommendations.Add(L.T("core.compat.rec.self_contained_abs_tip"));
             else if (report.SourceClients.Count > 0)
-                report.Recommendations.Add("当前将优先硬链接复用本地客户端未变资产，并由绝对兼容包 100% 补齐剩余所有差异（兼得省空间与绝对成功率）。");
+                report.Recommendations.Add(L.T("core.compat.rec.self_contained_hybrid_tip"));
             return;
         }
 
@@ -862,13 +889,17 @@ public static class CompatibilityEvaluator
                 };
                 report.Score = score;
                 report.Grade = ScoreToGrade(score);
-                report.VerdictTitle = report.Grade == CompatibilityGrade.S ? "实测完美兼容 · 可立即合成" : "实测可完整合成（注意热修风险）";
-                report.BannerSummary =
-                    $"[实测评价: {report.Grade} 级 · {score}分] {report.PrimaryClientSummary} → {report.TargetWopVersion} ({report.TargetEngineVersion}) | " +
-                    $"本地复用 {report.DirectClientMatchBytePct:F1}% + 补丁包补齐 {report.PackFilledGapFiles} 项 = 100% 就绪（缺失 0 项）";
-                report.Recommendations.Add($"逐文件实测通过：本地客户端直接匹配 {report.DirectClientMatchFiles} 项 ({Hashing.FormatBytes(report.DirectClientMatchBytes)}, {report.DirectClientMatchBytePct:F2}%)，补丁包精准补齐剩余 {report.PackFilledGapFiles} 项 ({Hashing.FormatBytes(report.PackFilledGapBytes)})。");
+                report.VerdictTitle = report.Grade == CompatibilityGrade.S
+                    ? L.T("core.compat.verdict.exact_perfect")
+                    : L.T("core.compat.verdict.exact_hotfix_warn");
+                report.BannerSummary = L.F("core.compat.banner.exact_ok",
+                    report.Grade, score, report.PrimaryClientSummary, report.TargetWopVersion, report.TargetEngineVersion,
+                    report.DirectClientMatchBytePct, report.PackFilledGapFiles);
+                report.Recommendations.Add(L.F("core.compat.rec.exact_ok",
+                    report.DirectClientMatchFiles, Hashing.FormatBytes(report.DirectClientMatchBytes), report.DirectClientMatchBytePct,
+                    report.PackFilledGapFiles, Hashing.FormatBytes(report.PackFilledGapBytes)));
                 if (report.PackReuseMode == ReuseMode.SmallerSizeAllMatching && report.VersionRelation != VersionRelationKind.ExactSameVersion)
-                    report.Recommendations.Add("提醒：当前使用的是【更小体积】包，尽管本次实测通过，但若未来联机版热修修改了音效/地图/DLL，可能失效；长期分发建议改用【更好兼容性】或【绝对兼容性】包。");
+                    report.Recommendations.Add(L.T("core.compat.rec.exact_smaller_warn"));
                 return;
             }
 
@@ -882,15 +913,15 @@ public static class CompatibilityEvaluator
                 missScore = (int)Math.Clamp(Math.Round(report.DirectClientMatchBytePct * 0.90), 5, 90);
                 report.Score = missScore;
                 report.Grade = ScoreToGrade(missScore);
-                report.VerdictTitle = $"原生文件匹配率 {report.DirectClientMatchBytePct:F1}%（尚未载入补丁包）";
-                report.BannerSummary =
-                    $"[原生兼容实测: {report.Grade} 级 · {missScore}分] {report.PrimaryClientSummary} → {report.TargetWopVersion} | " +
-                    $"无补丁包直接匹配 {report.DirectClientMatchBytePct:F1}%，需补齐差异 {report.MissingFiles} 项 ({Hashing.FormatBytes(report.MissingBytes)})";
-                report.Recommendations.Add("尚未选择 .wtpack 补丁包，上述分数反映本地客户端与目标版本的原生文件重合度。");
+                report.VerdictTitle = L.F("core.compat.verdict.native_no_pack", report.DirectClientMatchBytePct);
+                report.BannerSummary = L.F("core.compat.banner.native_no_pack",
+                    report.Grade, missScore, report.PrimaryClientSummary, report.TargetWopVersion,
+                    report.DirectClientMatchBytePct, report.MissingFiles, Hashing.FormatBytes(report.MissingBytes));
+                report.Recommendations.Add(L.T("core.compat.rec.no_pack_info"));
                 if (report.VersionRelation is VersionRelationKind.CrossMajorAdjacent or VersionRelationKind.CrossMajorFar)
-                    report.Recommendations.Add("当前属于跨大版本，常规补丁包无法补齐 ~25+ GB 建模/贴图变更，请使用【绝对兼容性（全量独立）】.wtpack。");
+                    report.Recommendations.Add(L.T("core.compat.rec.no_pack_cross"));
                 else
-                    report.Recommendations.Add("请载入对应的在线合成 .wtpack 补丁包后再次评估，即可补齐全部差异。");
+                    report.Recommendations.Add(L.T("core.compat.rec.no_pack_load"));
                 return;
             }
 
@@ -905,20 +936,20 @@ public static class CompatibilityEvaluator
 
             report.Score = missScore;
             report.Grade = ScoreToGrade(missScore);
-            report.VerdictTitle = $"无法直接合成 · 缺失 {report.MissingFiles} 项 ({Hashing.FormatBytes(report.MissingBytes)})";
-            report.BannerSummary =
-                $"[实测评价: {report.Grade} 级 · {missScore}分] {report.PrimaryClientSummary} → {report.TargetWopVersion} | " +
-                $"可就绪 {readyPct:F1}%，仍缺失 {report.MissingFiles} 项 ({Hashing.FormatBytes(report.MissingBytes)})";
+            report.VerdictTitle = L.F("core.compat.verdict.exact_missing", report.MissingFiles, Hashing.FormatBytes(report.MissingBytes));
+            report.BannerSummary = L.F("core.compat.banner.exact_missing",
+                report.Grade, missScore, report.PrimaryClientSummary, report.TargetWopVersion,
+                readyPct, report.MissingFiles, Hashing.FormatBytes(report.MissingBytes));
 
             if (!anyHasContentHq && report.Categories.Any(c => c.CategoryKey == "hq_tex" && c.MissingFiles > 50))
-                report.Recommendations.Add("关键原因：本地联机端缺少 content.hq 高清贴图包，请在战雷启动器/Steam 勾选完整高清客户端，或改用【绝对兼容性】包。");
+                report.Recommendations.Add(L.T("core.compat.rec.missing_hq"));
 
             if (report.VersionRelation is VersionRelationKind.CrossMajorAdjacent or VersionRelationKind.CrossMajorFar)
-                report.Recommendations.Add("关键原因：检测到跨大版本，联机端 .grp 建模与部分 .dxp.bin 贴图已重烘焙，当前补丁包未收录这些文件。请改用【绝对兼容性（全量独立）】包或切换至对应大版本的联机客户端！");
+                report.Recommendations.Add(L.T("core.compat.rec.missing_cross"));
             else if (report.PackReuseMode == ReuseMode.SmallerSizeAllMatching)
-                report.Recommendations.Add("关键原因：当前【更小体积】包未内置音效/地图/DLL/索引等热修易变文件，联机版小更新已造成差异；请改用【更好兼容性】或【绝对兼容性】包。");
+                report.Recommendations.Add(L.T("core.compat.rec.missing_smaller"));
             else
-                report.Recommendations.Add("请检查下方“缺失文件示例”，确认是否需要更换更高兼容等级的 .wtpack 或补充对应的旧版素材目录。");
+                report.Recommendations.Add(L.T("core.compat.rec.missing_generic"));
             return;
         }
 
@@ -928,9 +959,11 @@ public static class CompatibilityEvaluator
             report.Grade = CompatibilityGrade.D;
             report.Score = 0;
             report.CanSynthesize = false;
-            report.VerdictTitle = "缺少本地客户端素材目录";
-            report.BannerSummary = $"[预估评价: D 级 · 0分] 未添加本地客户端，且当前{(report.HasPack ? "补丁包非绝对独立包" : "未加载补丁包")}，无法合成（请添加本地战雷目录，或改用【绝对兼容性】包）。";
-            report.Recommendations.Add("请点击“自动探测”或“添加目录”指定本地战雷客户端；若无联机版客户端，请使用【绝对兼容性（全量独立）】.wtpack。");
+            report.VerdictTitle = L.T("core.compat.verdict.no_client");
+            report.BannerSummary = report.HasPack
+                ? L.T("core.compat.banner.no_client_has_pack")
+                : L.T("core.compat.banner.no_client_no_pack");
+            report.Recommendations.Add(L.T("core.compat.rec.no_client"));
             return;
         }
 
@@ -941,18 +974,18 @@ public static class CompatibilityEvaluator
                 report.Grade = CompatibilityGrade.S;
                 report.Score = 96;
                 report.CanSynthesize = null;
-                report.VerdictTitle = "差分包版本匹配 · 预计完美升级/降级";
-                report.BannerSummary = $"[预估评价: S 级 · 96分] 检测到匹配的源 WOP 版本，{report.VersionRelationLabel}，可直接原地更迭或新目录共存。";
-                report.Recommendations.Add("源 WOP 版本与差分包起点一致，点击“预演方案”或“精准评估”可进行逐文件校验。");
+                report.VerdictTitle = L.T("core.compat.verdict.delta_ok");
+                report.BannerSummary = L.F("core.compat.banner.delta_ok", report.VersionRelationLabel);
+                report.Recommendations.Add(L.T("core.compat.rec.delta_ok"));
             }
             else
             {
                 report.Grade = CompatibilityGrade.C;
                 report.Score = 50;
                 report.CanSynthesize = null;
-                report.VerdictTitle = "差分包起点待确认";
-                report.BannerSummary = $"[预估评价: C 级 · 50分] 当前为升降级差分包 (要求起点 {report.PackSourceWopVersion ?? "?"})，请确保素材或目标目录指向对应旧版 WOP。";
-                report.Recommendations.Add($"差分包预期起点为 {report.PackSourceWopVersion ?? "未知版本"}，若版本不符请在素材列表补充对应版本或联机版兜底。");
+                report.VerdictTitle = L.T("core.compat.verdict.delta_check");
+                report.BannerSummary = L.F("core.compat.banner.delta_check", report.PackSourceWopVersion ?? "?");
+                report.Recommendations.Add(L.F("core.compat.rec.delta_check", report.PackSourceWopVersion ?? L.T("core.common.unknown_version")));
             }
             return;
         }
@@ -968,38 +1001,38 @@ public static class CompatibilityEvaluator
         report.Score = matchingProj.ExpectedScore;
         report.Grade = matchingProj.ExpectedGrade;
         report.CanSynthesize = null;
-        report.VerdictTitle = $"{matchingProj.Feasibility}（快速预估）";
+        report.VerdictTitle = L.F("core.compat.verdict.quick_fmt", matchingProj.Feasibility);
 
         string packDesc = report.HasPack
-            ? $"当前【{Classification.GetReuseModeShortBadge(effectivePackMode)}】包"
-            : $"按【{Classification.GetReuseModeShortBadge(effectivePackMode)}】策略预估";
+            ? L.F("core.compat.quick.pack_desc_loaded", Classification.GetReuseModeShortBadge(effectivePackMode))
+            : L.F("core.compat.quick.pack_desc_strategy", Classification.GetReuseModeShortBadge(effectivePackMode));
 
-        report.BannerSummary =
-            $"[预估评价: {report.Grade} 级 · {report.Score}分] {report.PrimaryClientSummary} → {report.TargetWopVersion} ({report.TargetEngineVersion}) | " +
-            $"{report.VersionRelationLabel} | {packDesc}：{matchingProj.Feasibility}";
+        report.BannerSummary = L.F("core.compat.banner.quick",
+            report.Grade, report.Score, report.PrimaryClientSummary, report.TargetWopVersion, report.TargetEngineVersion,
+            report.VersionRelationLabel, packDesc, matchingProj.Feasibility);
 
         if (!anyHasContentHq)
-            report.Recommendations.Add("警告：未在本地客户端检测到 content.hq 高清包，使用【更小体积】或【更好兼容性】包将缺失 ~45 GB 高清贴图！请开启高清客户端或使用【绝对兼容性】包。");
+            report.Recommendations.Add(L.T("core.compat.rec.quick_no_hq"));
 
         if (report.VersionRelation is VersionRelationKind.CrossMajorAdjacent or VersionRelationKind.CrossMajorFar)
         {
-            report.Recommendations.Add("跨大版本警告：Dagor 引擎在每个大版本均会重烘焙 ~94% 的 .grp 建模与 24%~59% 的贴图，【更小体积】与【更好兼容性】包将大面积缺文件！");
-            report.Recommendations.Add("解决方案：请制作或下载【绝对兼容性（全量独立）】.wtpack（支持分卷），或使用与目标引擎同大版本的联机端。");
+            report.Recommendations.Add(L.T("core.compat.rec.quick_cross_1"));
+            report.Recommendations.Add(L.T("core.compat.rec.quick_cross_2"));
         }
         else if (report.VersionRelation is VersionRelationKind.SameMajorMidPatch or VersionRelationKind.SameMajorFarPatch)
         {
             if (effectivePackMode == ReuseMode.SmallerSizeAllMatching)
-                report.Recommendations.Add("当前为同大版本热修跨度，【更小体积】包容易因音效/地图/DLL 热修而缺少文件，强烈建议点击“精准实测”或改用【更好兼容性】包。");
+                report.Recommendations.Add(L.T("core.compat.rec.quick_hotfix_smaller"));
             else
-                report.Recommendations.Add("当前为同大版本热修跨度，【更好兼容性】包已独立内置音效/地图/UI/DLL/索引头，预计兼容率 ~99.9%+，可点击“精准实测”做逐文件验证。");
+                report.Recommendations.Add(L.T("core.compat.rec.quick_hotfix_compat"));
         }
         else if (report.VersionRelation == VersionRelationKind.ExactSameVersion)
         {
-            report.Recommendations.Add("本地客户端与目标引擎版本完全一致，三种模式均可顺利合成。");
+            report.Recommendations.Add(L.T("core.compat.rec.quick_exact"));
         }
         else
         {
-            report.Recommendations.Add("点击“逐文件精准实测”或“预演方案”可获取 100% 准确的逐文件兼容报告。");
+            report.Recommendations.Add(L.T("core.compat.rec.quick_default"));
         }
     }
 
@@ -1014,14 +1047,14 @@ public static class CompatibilityEvaluator
 
     private static string FormatClientSummary(List<ClientSourceSummary> clients)
     {
-        if (clients.Count == 0) return "未配置本地客户端";
+        if (clients.Count == 0) return L.T("core.compat.client.none");
         var parts = clients.Select(c =>
         {
-            string kind = c.IsWopRoot ? "WOP" : "联机版";
+            string kind = c.IsWopRoot ? L.T("core.compat.client.kind_wop") : L.T("core.compat.client.kind_online");
             string ver = !string.IsNullOrEmpty(c.DetectedWopVersion)
                 ? $"{c.DetectedWopVersion} ({c.DetectedEngineVersion ?? "?"})"
-                : (c.DetectedEngineVersion ?? "未知版本");
-            string hq = c.HasContentHq ? "含HQ" : "无HQ";
+                : (c.DetectedEngineVersion ?? L.T("core.common.unknown_version"));
+            string hq = c.HasContentHq ? L.T("core.compat.client.has_hq") : L.T("core.compat.client.no_hq");
             return $"{ver} [{kind},{hq}]";
         });
         return string.Join(" + ", parts);

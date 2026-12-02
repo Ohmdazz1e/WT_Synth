@@ -96,7 +96,7 @@ internal static class WtPackCrypto
     internal static byte[] DecryptFooterGcm(byte[] block, byte[] encKey, byte[] headerAssociatedData)
     {
         if (block.Length < GcmNonceSize + GcmTagSize)
-            throw new InvalidDataException("损坏的加密 .wtpack 索引块。");
+            throw new InvalidDataException(L.T("core.err.pack_corrupt_enc_index"));
 
         ReadOnlySpan<byte> nonce = block.AsSpan(0, GcmNonceSize);
         ReadOnlySpan<byte> tag = block.AsSpan(GcmNonceSize, GcmTagSize);
@@ -173,9 +173,9 @@ public sealed class WtPackWriter : IDisposable
             long? fsLimit = FileSystemHelper.GetMaxSingleFileBytes(outputPath);
             if (fsLimit.HasValue && maxVolumeBytes > fsLimit.Value)
             {
-                string fmt = FileSystemHelper.GetDriveFormat(outputPath) ?? "当前文件系统";
+                string fmt = FileSystemHelper.GetDriveFormat(outputPath) ?? L.T("core.common.current_fs");
                 throw new InvalidOperationException(
-                    $"目标文件系统 ({fmt}) 单文件上限为 {Hashing.FormatBytes(fsLimit.Value)}，所选分卷大小 ({Hashing.FormatBytes(maxVolumeBytes)}) 超出限制，请调小分卷大小（如 3800 MB）。");
+                    L.F("core.err.pack_fs_split_limit", fmt, Hashing.FormatBytes(fsLimit.Value), Hashing.FormatBytes(maxVolumeBytes)));
             }
         }
         _stream = new SegmentedWriteStream(outputPath, maxVolumeBytes, keepSingleVolumePlainName, 1024 * 1024);
@@ -939,9 +939,9 @@ public sealed class WtPackWriter : IDisposable
             return existing;
 
         if (!sourceReader.TryGetObjectInfo(sha256, out var srcObj) || srcObj == null)
-            throw new KeyNotFoundException($"Object {sha256} not found in source .wtpack.");
+            throw new KeyNotFoundException(L.F("core.err.pack_obj_not_found_src", sha256));
         if (srcObj.RequiresV3 && _formatVersion < 3)
-            throw new InvalidOperationException("This object requires .wtpack v3.");
+            throw new InvalidOperationException(L.T("core.err.pack_requires_v3"));
 
         long offset = _stream.Position;
         long storedSize;
@@ -1080,7 +1080,7 @@ public sealed class WtPackReader : IObjectProvider
     }
 
     public string ProviderName => _source.IsMultiVolume
-        ? $"{Path.GetFileName(_source.DisplayPath)} ({_source.VolumeCount} 卷)"
+        ? L.F("core.pack.volumes_label", Path.GetFileName(_source.DisplayPath), _source.VolumeCount)
         : Path.GetFileName(_source.DisplayPath);
     public string PackagePath => _source.DisplayPath;
     public WtPackSourceDescriptor SourceDescriptor => _source;
@@ -1104,7 +1104,7 @@ public sealed class WtPackReader : IObjectProvider
     {
         ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
         if (!_index.TryGetValue(sha256, out var obj))
-            throw new KeyNotFoundException($"Object {sha256} not found in {_source.DisplayPath}");
+            throw new KeyNotFoundException(L.F("core.err.pack_obj_not_found", sha256, _source.DisplayPath));
 
         if (obj.RawSize == 0 || obj.CompressedSize == 0)
             return;
@@ -1125,7 +1125,7 @@ public sealed class WtPackReader : IObjectProvider
             }
 
             if (obj.CompressedSize < WtPackCrypto.AesIvSize + 16)
-                throw new InvalidDataException($"损坏的加密对象长度 ({obj.CompressedSize})：{obj.Sha256}");
+                throw new InvalidDataException(L.F("core.err.pack_corrupt_enc_obj_len", obj.CompressedSize, obj.Sha256));
 
             byte[] iv = new byte[WtPackCrypto.AesIvSize];
             pkg.ReadExactly(iv);
@@ -1171,7 +1171,7 @@ public sealed class WtPackReader : IObjectProvider
         SegmentedReadStream fs)
     {
         if (fs.Length < 24)
-            throw new InvalidDataException($"无效的 .wtpack 文件（体积过小）：{source.DisplayPath}");
+            throw new InvalidDataException(L.F("core.err.pack_too_small", source.DisplayPath));
 
         byte[] start = new byte[8];
         fs.ReadExactly(start);
@@ -1197,7 +1197,7 @@ public sealed class WtPackReader : IObjectProvider
             || start.AsSpan().SequenceEqual(WtPackWriter.StartMagicV3Encrypted))
         {
             if (fs.Length < WtPackCrypto.HeaderSizeV2 + 16)
-                throw new InvalidDataException($"无效的加密 .wtpack 文件（体积过小）：{source.DisplayPath}");
+                throw new InvalidDataException(L.F("core.err.pack_enc_too_small", source.DisplayPath));
             formatVersion = start[4];
             expectedEndMagic = formatVersion == 3 ? WtPackWriter.EndMagicV3 : WtPackWriter.EndMagicV2;
             minFooterPos = WtPackCrypto.HeaderSizeV2;
@@ -1208,7 +1208,7 @@ public sealed class WtPackReader : IObjectProvider
         }
         else
         {
-            throw new InvalidDataException($"无效的 .wtpack 文件头标识：{source.DisplayPath}");
+            throw new InvalidDataException(L.F("core.err.pack_invalid_header", source.DisplayPath));
         }
 
         fs.Seek(-16, SeekOrigin.End);
@@ -1218,15 +1218,15 @@ public sealed class WtPackReader : IObjectProvider
         {
             string expectedTag = Encoding.ASCII.GetString(expectedEndMagic);
             string volHint = source.IsMultiVolume
-                ? $"（当前仅检测到 {source.VolumeCount} 个分卷，末尾分卷为 {Path.GetFileName(source.Segments[^1].FilePath)}，请确认所有分卷完整且位于同一目录）"
-                : "（文件可能被截断或损坏）";
-            throw new InvalidDataException($"未找到 .wtpack 结束标识 {expectedTag}{volHint}：{source.DisplayPath}");
+                ? L.F("core.err.pack_vol_hint", source.VolumeCount, Path.GetFileName(source.Segments[^1].FilePath))
+                : L.T("core.err.pack_truncated_hint");
+            throw new InvalidDataException(L.F("core.err.pack_missing_footer", expectedTag, volHint, source.DisplayPath));
         }
 
         long footerLen = BinaryPrimitives.ReadInt64LittleEndian(trailer.AsSpan(0, 8));
         long footerPos = fs.Length - 16 - footerLen;
         if (footerLen <= 0 || footerPos < minFooterPos)
-            throw new InvalidDataException($"损坏的 .wtpack 索引表长度：{footerLen}");
+            throw new InvalidDataException(L.F("core.err.pack_corrupt_footer_len", footerLen));
 
         return (formatVersion, headerV2, footerPos, footerLen);
     }
@@ -1243,20 +1243,20 @@ public sealed class WtPackReader : IObjectProvider
         if (headerV2 == null)
         {
             if (!string.IsNullOrEmpty(pwd))
-                throw new WtPackPasswordException("密码错误：该补丁包/升级包未设置密码（请将密码留空）。", passwordWasEmpty: false, isPackEncrypted: false);
+                throw new WtPackPasswordException(L.T("core.err.pwd_not_encrypted"), passwordWasEmpty: false, isPackEncrypted: false);
         }
         else
         {
             if (string.IsNullOrEmpty(pwd))
-                throw new WtPackPasswordException("密码错误：该补丁包/升级包已设置密码保护，请输入正确密码。", passwordWasEmpty: true, isPackEncrypted: true);
+                throw new WtPackPasswordException(L.T("core.err.pwd_required"), passwordWasEmpty: true, isPackEncrypted: true);
 
             uint flags = BinaryPrimitives.ReadUInt32LittleEndian(headerV2.AsSpan(8, 4));
             if ((flags & WtPackCrypto.FlagEncrypted) == 0)
-                throw new InvalidDataException($"不支持的 .wtpack v2 加密标志位：{flags}");
+                throw new InvalidDataException(L.F("core.err.pack_unsupported_v2_flags", flags));
 
             int iterations = BinaryPrimitives.ReadInt32LittleEndian(headerV2.AsSpan(12, 4));
             if (iterations < 1_000 || iterations > 10_000_000)
-                throw new InvalidDataException($"损坏的 .wtpack 密钥派生参数：{iterations}");
+                throw new InvalidDataException(L.F("core.err.pack_corrupt_kdf", iterations));
 
             byte[] salt = new byte[WtPackCrypto.SaltSize];
             Buffer.BlockCopy(headerV2!, 16, salt, 0, WtPackCrypto.SaltSize);
@@ -1271,7 +1271,7 @@ public sealed class WtPackReader : IObjectProvider
                 if (!matched)
                 {
                     CryptographicOperations.ZeroMemory(derivedEncKey);
-                    throw new WtPackPasswordException("密码错误，无法打开该补丁包/升级包，请检查密码后重试。", passwordWasEmpty: false, isPackEncrypted: true);
+                    throw new WtPackPasswordException(L.T("core.err.pwd_wrong"), passwordWasEmpty: false, isPackEncrypted: true);
                 }
                 encKey = derivedEncKey;
             }
@@ -1295,7 +1295,7 @@ public sealed class WtPackReader : IObjectProvider
             catch (CryptographicException ex)
             {
                 CryptographicOperations.ZeroMemory(encKey);
-                throw new WtPackPasswordException("密码错误或补丁包索引已损坏，无法解锁。", passwordWasEmpty: false, isPackEncrypted: true, ex);
+                throw new WtPackPasswordException(L.T("core.err.pwd_wrong_or_corrupt"), passwordWasEmpty: false, isPackEncrypted: true, ex);
             }
         }
         else
@@ -1308,10 +1308,10 @@ public sealed class WtPackReader : IObjectProvider
             using var ms = new MemoryStream(compressedFooterBytes);
             using var br = new BrotliStream(ms, CompressionMode.Decompress);
             var footer = JsonSerializer.Deserialize<WtPackFooter>(br, RecipeSerializer.CompactJsonOptions)
-                ?? throw new InvalidDataException("无法反序列化 .wtpack 索引表。");
+                ?? throw new InvalidDataException(L.T("core.err.pack_index_deserialize"));
 
             if (footer.FormatVersion != formatVersion)
-                throw new InvalidDataException("The .wtpack header and footer versions differ.");
+                throw new InvalidDataException(L.T("core.err.pack_version_mismatch"));
             long headerSize = headerV2?.Length ?? 8;
             foreach (var obj in footer.Objects)
             {
@@ -1319,7 +1319,7 @@ public sealed class WtPackReader : IObjectProvider
                     || (!obj.RequiresV3 && (obj.DeltaBase != null || obj.Ranges != null))
                     || obj.RawSize < 0 || obj.CompressedSize < 0 || obj.Offset < headerSize
                     || obj.Offset > footerPos - obj.CompressedSize)
-                    throw new InvalidDataException($"Invalid .wtpack entry: {obj.Sha256}");
+                    throw new InvalidDataException(L.F("core.err.pack_invalid_entry", obj.Sha256));
                 if (obj.RequiresV3) WtPackCompression.Validate(obj);
             }
             return new WtPackReader(source, footer, encKey);
@@ -1349,7 +1349,7 @@ public sealed class WtPackReader : IObjectProvider
         string sha256, string destinationPath, bool verifySha256, string? deltaBasePath, CancellationToken ct)
     {
         if (!_index.TryGetValue(sha256, out var obj))
-            throw new KeyNotFoundException($"Object {sha256} not found in {_source.DisplayPath}");
+            throw new KeyNotFoundException(L.F("core.err.pack_obj_not_found", sha256, _source.DisplayPath));
 
         Directory.CreateDirectory(Path.GetDirectoryName(Path.GetFullPath(destinationPath))!);
         string tempPath = destinationPath + ".wtsynth.tmp";
@@ -1366,7 +1366,7 @@ public sealed class WtPackReader : IObjectProvider
                     using var sha = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
                     string actual = Convert.ToHexString(sha.GetHashAndReset()).ToLowerInvariant();
                     if (!actual.Equals(obj.Sha256, StringComparison.OrdinalIgnoreCase))
-                        throw new InvalidDataException($"SHA-256 verification failed extracting empty object {obj.Sha256}: got {actual}");
+                        throw new InvalidDataException(L.F("core.err.pack_empty_sha_mismatch", obj.Sha256, actual));
                 }
             }
             else
@@ -1389,7 +1389,7 @@ public sealed class WtPackReader : IObjectProvider
                     if (_encryptionKey != null)
                     {
                         if (obj.CompressedSize < WtPackCrypto.AesIvSize + 16)
-                            throw new InvalidDataException($"损坏的加密对象长度 ({obj.CompressedSize})：{obj.Sha256}");
+                            throw new InvalidDataException(L.F("core.err.pack_corrupt_enc_obj_len", obj.CompressedSize, obj.Sha256));
 
                         byte[] iv = new byte[WtPackCrypto.AesIvSize];
                         await pkg.ReadExactlyAsync(iv, ct);
@@ -1423,11 +1423,11 @@ public sealed class WtPackReader : IObjectProvider
                         }
                         catch (Exception ex) when (ex is ZstdSharp.ZstdException or EndOfStreamException)
                         {
-                            throw new InvalidDataException($"Damaged compressed object {obj.Sha256}.", ex);
+                            throw new InvalidDataException(L.F("core.err.pack_damaged_compressed", obj.Sha256), ex);
                         }
                         if (decoded.Length != obj.RawSize ||
                             !Convert.ToHexString(digest.GetHashAndReset()).Equals(obj.Sha256, StringComparison.OrdinalIgnoreCase))
-                            throw new InvalidDataException($"SHA-256 or size verification failed extracting {obj.Sha256}.");
+                            throw new InvalidDataException(L.F("core.err.pack_extract_verify_failed", obj.Sha256));
                         decoded.Flush(flushToDisk: true);
                     }
                     else
@@ -1451,7 +1451,7 @@ public sealed class WtPackReader : IObjectProvider
                         {
                             string actual = Convert.ToHexString(sha.GetHashAndReset()).ToLowerInvariant();
                             if (!actual.Equals(obj.Sha256, StringComparison.OrdinalIgnoreCase))
-                                throw new InvalidDataException($"SHA-256 verification failed extracting {obj.Sha256}: got {actual}");
+                                throw new InvalidDataException(L.F("core.err.pack_extract_sha_mismatch", obj.Sha256, actual));
                         }
                     }
                 }
@@ -1524,10 +1524,10 @@ public sealed class HttpObjectProvider : IObjectProvider
     public async Task ExtractObjectToFileAsync(string sha256, string destinationPath, bool verifySha256 = true, CancellationToken ct = default)
     {
         if (!_remoteIndex.TryGetValue(sha256, out var obj))
-            throw new KeyNotFoundException($"Remote object {sha256} not in index.");
+            throw new KeyNotFoundException(L.F("core.err.http_obj_not_found", sha256));
 
         if (obj.Codec is not (ObjectCodec.Store or ObjectCodec.Brotli))
-            throw new InvalidDataException($"Unsupported HTTP object codec: {obj.Codec}.");
+            throw new InvalidDataException(L.F("core.err.http_unsupported_codec", obj.Codec));
         string ext = obj.Codec == ObjectCodec.Brotli ? ".br" : ".raw";
         string url = $"{_baseUrl}/objects/{obj.Sha256[..2]}/{obj.Sha256}{ext}";
         Directory.CreateDirectory(Path.GetDirectoryName(Path.GetFullPath(destinationPath))!);
@@ -1563,7 +1563,7 @@ public sealed class HttpObjectProvider : IObjectProvider
             {
                 string actual = Convert.ToHexString(sha.GetHashAndReset()).ToLowerInvariant();
                 if (!actual.Equals(obj.Sha256, StringComparison.OrdinalIgnoreCase))
-                    throw new InvalidDataException($"Remote SHA-256 mismatch for {obj.Sha256}: got {actual}");
+                    throw new InvalidDataException(L.F("core.err.http_sha_mismatch", obj.Sha256, actual));
             }
 
             if (File.Exists(destinationPath))

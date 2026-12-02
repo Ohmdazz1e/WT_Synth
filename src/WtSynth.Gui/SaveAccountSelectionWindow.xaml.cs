@@ -34,7 +34,7 @@ public partial class SaveAccountSelectionWindow : Window
     public SaveAccountSelectionWindow(string sourcePath, IReadOnlyList<SaveAccountInfo> accounts, HashSet<string>? preselected = null)
     {
         InitializeComponent();
-        SaveSourceHintText.Text = $"来源：{sourcePath}";
+        SaveSourceHintText.Text = L.F("gui.save_acct.source_fmt", sourcePath);
         bool selectAll = preselected == null || preselected.Count == 0;
         _rows = accounts.Select(a => new SaveAccountRow
         {
@@ -61,7 +61,7 @@ public partial class SaveAccountSelectionWindow : Window
     private void UpdateSummary()
     {
         var chosen = _rows.Where(r => r.IsSelected).ToList();
-        SummaryText.Text = $"已选 {chosen.Count} / {_rows.Count} 个账号（{Hashing.FormatBytes(chosen.Sum(x => x.TotalBytes))}）";
+        SummaryText.Text = L.F("gui.save_acct.summary_fmt", chosen.Count, _rows.Count, Hashing.FormatBytes(chosen.Sum(x => x.TotalBytes)));
     }
 
     private void OnCheckChanged(object sender, RoutedEventArgs e) => UpdateSummary();

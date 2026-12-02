@@ -238,7 +238,7 @@ internal static class WtPackCompression
                 position = range.Offset + range.Length;
             }
             Copy(size - position, texture: false);
-            if (input.ReadByte() != -1) throw new InvalidDataException("Unexpected bytes after the texture object.");
+            if (input.ReadByte() != -1) throw new InvalidDataException(L.T("core.err.v3_texture_trailing"));
         }
         finally
         {
@@ -352,17 +352,17 @@ internal static class WtPackCompression
             payload.ReadExactly(header);
             int length = BinaryPrimitives.ReadInt32LittleEndian(header);
             if (length <= 0 || length > count + MiB)
-                throw new InvalidDataException($"Invalid Zstandard segment size in object {item.Sha256}.");
+                throw new InvalidDataException(L.F("core.err.v3_invalid_zstd_seg", item.Sha256));
             payload.ReadExactly(frame.AsSpan(0, length));
             decoder.RefPrefix(prefix.Read(offset, count));
             if (decoder.Unwrap(frame.AsSpan(0, length), data.AsSpan(0, count)) != count)
-                throw new InvalidDataException($"Invalid decoded segment size in object {item.Sha256}.");
+                throw new InvalidDataException(L.F("core.err.v3_invalid_decoded_seg", item.Sha256));
             output.Write(data.AsSpan(0, count));
             digest.AppendData(data, 0, count);
             offset += count;
         }
         if (payload.ReadByte() != -1)
-            throw new InvalidDataException($"Unexpected bytes after the final segment in object {item.Sha256}.");
+            throw new InvalidDataException(L.F("core.err.v3_trailing_after_seg", item.Sha256));
     }
 
     private static PackByteRange[] SelectRanges(byte[] target, FileStream donor, PackDeltaBase required, CancellationToken ct)
@@ -473,20 +473,20 @@ internal static class WtPackCompression
         bool segmented = item.Codec == ObjectCodec.ZstdSegmentDelta;
         if (item.RawSize <= 0 || item.CompressedSize <= 0 || !IsHash(item.Sha256)
             || (patch || segmented) != (item.DeltaBase != null))
-            throw new InvalidDataException($"Invalid metadata for object {item.Sha256}.");
+            throw new InvalidDataException(L.F("core.err.v3_invalid_meta", item.Sha256));
         if (item.DeltaBase is { } basis && (basis.Size <= 0 || !IsHash(basis.Sha256)
             || !InstancePaths.ValidateRelative(basis.RelPath).StartsWith("client/", StringComparison.OrdinalIgnoreCase)
             || (patch && (item.RawSize > MaxPatchBytes || item.CompressedSize > MaxPatchBytes + MiB))
             || (segmented && !IsSegmentDeltaPath(basis.RelPath))))
-            throw new InvalidDataException($"Invalid base for object {item.Sha256}.");
+            throw new InvalidDataException(L.F("core.err.v3_invalid_base", item.Sha256));
         if (segmented)
         {
             if (item.Ranges != null)
-                throw new InvalidDataException($"Unexpected range metadata for segmented object {item.Sha256}.");
+                throw new InvalidDataException(L.F("core.err.v3_unexpected_ranges", item.Sha256));
             return;
         }
         if (item.Ranges is not { Length: > 0 and <= MaxRanges })
-            throw new InvalidDataException($"Missing or excessive range metadata for object {item.Sha256}.");
+            throw new InvalidDataException(L.F("core.err.v3_missing_ranges", item.Sha256));
         long limit = item.DeltaBase?.Size ?? item.RawSize;
         long previousEnd = 0;
         long total = 0;
@@ -494,12 +494,12 @@ internal static class WtPackCompression
         {
             if (range == null || range.Offset < previousEnd || range.Length <= 0 || range.Offset > limit - range.Length
                 || (!patch && range.Length % 16 != 0))
-                throw new InvalidDataException($"Invalid byte range for object {item.Sha256}.");
+                throw new InvalidDataException(L.F("core.err.v3_invalid_range", item.Sha256));
             previousEnd = range.Offset + range.Length;
             total += range.Length;
         }
         if (patch && total > MaxPrefixBytes)
-            throw new InvalidDataException($"Delta prefix exceeds its limit for object {item.Sha256}.");
+            throw new InvalidDataException(L.F("core.err.v3_prefix_limit", item.Sha256));
     }
 
     private static bool IsHash(string? value) => value is { Length: 64 } && value.All(Uri.IsHexDigit);
@@ -509,10 +509,10 @@ internal static class WtPackCompression
     {
         if (item.DeltaBase is { } basis)
         {
-            if (basePath == null) throw new InvalidDataException($"Missing delta base {basis.RelPath} ({basis.Sha256}).");
+            if (basePath == null) throw new InvalidDataException(L.F("core.err.v3_missing_base", basis.RelPath, basis.Sha256));
             using var donor = File.OpenRead(basePath);
             if (!Matches(donor, basis, ct))
-                throw new InvalidDataException($"Delta base changed: {basis.RelPath} ({basis.Sha256}).");
+                throw new InvalidDataException(L.F("core.err.v3_base_changed", basis.RelPath, basis.Sha256));
 
             if (item.Codec == ObjectCodec.ZstdSegmentDelta)
             {
@@ -535,7 +535,7 @@ internal static class WtPackCompression
                 digest.AppendData(buffer, 0, count);
                 remaining -= count;
             }
-            if (decoded.ReadByte() != -1) throw new InvalidDataException("Unexpected bytes after the patch object.");
+            if (decoded.ReadByte() != -1) throw new InvalidDataException(L.T("core.err.v3_patch_trailing"));
         }
         else
         {

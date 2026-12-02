@@ -14,7 +14,7 @@
         <SolidColorBrush x:Key="SidebarBrush" Color="#111F35"/>
 
         <Style TargetType="Window">
-            <Setter Property="FontFamily" Value="Segoe UI, Microsoft YaHei UI"/>
+            <Setter Property="FontFamily" Value="Segoe UI, Microsoft YaHei UI, Yu Gothic UI, Malgun Gothic"/>
             <Setter Property="FontSize" Value="13"/>
             <Setter Property="Foreground" Value="{StaticResource InkBrush}"/>
             <Setter Property="Background" Value="{StaticResource CanvasBrush}"/>

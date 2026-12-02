@@ -1,6 +1,7 @@
 <UserControl x:Class="WtSynth.Gui.BackupCenterView"
              xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
-             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:loc="clr-namespace:WtSynth.Gui.Localization">
     <UserControl.Resources>
         <Style TargetType="Button" BasedOn="{StaticResource {x:Type Button}}">
             <Setter Property="Padding" Value="10,4"/>
@@ -12,22 +13,22 @@
     </UserControl.Resources>
     <DockPanel Margin="12">
         <DockPanel DockPanel.Dock="Top" Margin="0,0,0,5">
-            <TextBlock DockPanel.Dock="Left" Text="WOP 实例" VerticalAlignment="Center" Margin="0,0,9,4"/>
+            <TextBlock DockPanel.Dock="Left" Text="{loc:Tr gui.backup.label.instance}" VerticalAlignment="Center" Margin="0,0,9,4"/>
             <WrapPanel DockPanel.Dock="Right">
-                <Button Content="选择目录…" Click="ChooseInstance"/>
-                <Button Content="刷新" Click="Refresh"/>
+                <Button Content="{loc:Tr gui.common.browse_dir}" Click="ChooseInstance"/>
+                <Button Content="{loc:Tr gui.backup.btn.refresh}" Click="Refresh"/>
             </WrapPanel>
             <TextBox x:Name="InstanceBox" Margin="0,0,8,4" VerticalContentAlignment="Center"
-                     AutomationProperties.Name="WOP 实例路径"/>
+                     AutomationProperties.Name="{loc:Tr gui.backup.a11y.instance}"/>
         </DockPanel>
         <DockPanel x:Name="PendingBanner" DockPanel.Dock="Top" Background="#FEF3C7"
                    Margin="0,0,0,8" Visibility="Collapsed">
-            <Button DockPanel.Dock="Right" Content="继续恢复" Click="Recover" Margin="6"/>
-            <TextBlock Text="检测到中断的操作。恢复后可继续使用此实例。" Margin="8" VerticalAlignment="Center"/>
+            <Button DockPanel.Dock="Right" Content="{loc:Tr gui.backup.btn.recover}" Click="Recover" Margin="6"/>
+            <TextBlock Text="{loc:Tr gui.backup.pending_banner}" Margin="8" VerticalAlignment="Center" TextWrapping="Wrap"/>
         </DockPanel>
         <TextBlock x:Name="StatusText" DockPanel.Dock="Bottom" Margin="0,8,0,0" TextWrapping="Wrap"/>
         <TabControl>
-            <TabItem Header="用户资产备份">
+            <TabItem Header="{loc:Tr gui.backup.subtab.assets}">
                 <DockPanel Margin="8">
                     <StackPanel DockPanel.Dock="Top">
                         <TextBlock x:Name="RepositoryText" Margin="0,0,0,7" TextWrapping="Wrap"/>
@@ -41,51 +42,51 @@
                         </ItemsControl>
                         <DockPanel Margin="0,4,0,4">
                             <WrapPanel DockPanel.Dock="Right">
-                                <Button Content="备份账号…" Click="ChooseBackupAccounts"/>
-                                <Button Style="{StaticResource PrimaryButton}" MinHeight="30" Padding="12,4" Margin="0,0,6,4" Content="立即备份" Click="CreateBackup"/>
-                                <Button Content="备份到…" Click="CreateExternalBackup"/>
+                                <Button Content="{loc:Tr gui.backup.btn.choose_accounts}" Click="ChooseBackupAccounts"/>
+                                <Button Style="{StaticResource PrimaryButton}" MinHeight="30" Padding="12,4" Margin="0,0,6,4" Content="{loc:Tr gui.backup.btn.create_now}" Click="CreateBackup"/>
+                                <Button Content="{loc:Tr gui.backup.btn.create_external}" Click="CreateExternalBackup"/>
                             </WrapPanel>
                             <TextBox x:Name="NoteBox" Margin="0,0,8,4" VerticalContentAlignment="Center"
-                                     AutomationProperties.Name="备份备注" ToolTip="备份备注（可选）"/>
+                                     AutomationProperties.Name="{loc:Tr gui.backup.a11y.note}" ToolTip="{loc:Tr gui.backup.tooltip.note}"/>
                         </DockPanel>
-                        <TextBlock x:Name="AccountsText" Text="备份账号 · 全部" Margin="0,0,0,7"/>
+                        <TextBlock x:Name="AccountsText" Text="{loc:Tr gui.backup.accounts.all}" Margin="0,0,0,7"/>
                         <WrapPanel>
-                            <Button Content="打开外部备份…" Click="ImportBackup"/>
-                            <Button Content="校验" Click="VerifyBackup"/>
-                            <Button Content="差异与还原…" Click="RestoreBackup"/>
-                            <Button Content="打开备份目录" Click="OpenRepository"/>
-                            <Button Content="删除选中备份" Click="DeleteBackup"/>
-                            <Button Content="清理旧自动备份" Click="PruneBackups"/>
+                            <Button Content="{loc:Tr gui.backup.btn.import}" Click="ImportBackup"/>
+                            <Button Content="{loc:Tr gui.backup.btn.verify}" Click="VerifyBackup"/>
+                            <Button Content="{loc:Tr gui.backup.btn.restore}" Click="RestoreBackup"/>
+                            <Button Content="{loc:Tr gui.backup.btn.open_dir}" Click="OpenRepository"/>
+                            <Button Content="{loc:Tr gui.backup.btn.delete}" Click="DeleteBackup"/>
+                            <Button Content="{loc:Tr gui.backup.btn.prune}" Click="PruneBackups"/>
                         </WrapPanel>
                     </StackPanel>
                     <DataGrid x:Name="BackupsGrid" IsReadOnly="True" AutoGenerateColumns="False"
                               CanUserAddRows="False" SelectionMode="Single" HeadersVisibility="Column">
                         <DataGrid.Columns>
-                            <DataGridTextColumn Header="时间（UTC）" Binding="{Binding Manifest.CreatedAtUtc, StringFormat=u}"/>
-                            <DataGridTextColumn Header="方式" Binding="{Binding TriggerLabel}"/>
-                            <DataGridTextColumn Header="版本" Binding="{Binding Manifest.WopVersion}"/>
-                            <DataGridTextColumn Header="文件" Binding="{Binding FileCount}"/>
-                            <DataGridTextColumn Header="大小" Binding="{Binding Size}"/>
-                            <DataGridTextColumn Header="备注" Binding="{Binding Manifest.Note}" Width="*"/>
-                            <DataGridTextColumn Header="归档" Binding="{Binding Path}" Width="2*"/>
+                            <DataGridTextColumn Header="{loc:Tr gui.backup.col.time_utc}" Binding="{Binding Manifest.CreatedAtUtc, StringFormat=u}"/>
+                            <DataGridTextColumn Header="{loc:Tr gui.backup.col.trigger}" Binding="{Binding TriggerLabel}"/>
+                            <DataGridTextColumn Header="{loc:Tr gui.backup.col.version}" Binding="{Binding Manifest.WopVersion}"/>
+                            <DataGridTextColumn Header="{loc:Tr gui.backup.col.files}" Binding="{Binding FileCount}"/>
+                            <DataGridTextColumn Header="{loc:Tr gui.backup.col.size}" Binding="{Binding Size}"/>
+                            <DataGridTextColumn Header="{loc:Tr gui.backup.col.note}" Binding="{Binding Manifest.Note}" Width="*"/>
+                            <DataGridTextColumn Header="{loc:Tr gui.backup.col.archive}" Binding="{Binding Path}" Width="2*"/>
                         </DataGrid.Columns>
                     </DataGrid>
                 </DockPanel>
             </TabItem>
-            <TabItem Header="实例恢复点">
+            <TabItem Header="{loc:Tr gui.backup.subtab.points}">
                 <DockPanel Margin="8">
                     <WrapPanel DockPanel.Dock="Top">
-                        <Button Style="{StaticResource PrimaryButton}" MinHeight="30" Padding="12,4" Margin="0,0,6,4" Content="预览与回退…" Click="Rollback"/>
-                        <Button Content="删除选中恢复点" Click="DeletePoint"/>
+                        <Button Style="{StaticResource PrimaryButton}" MinHeight="30" Padding="12,4" Margin="0,0,6,4" Content="{loc:Tr gui.backup.btn.rollback}" Click="Rollback"/>
+                        <Button Content="{loc:Tr gui.backup.btn.delete_point}" Click="DeletePoint"/>
                     </WrapPanel>
                     <DataGrid x:Name="PointsGrid" IsReadOnly="True" AutoGenerateColumns="False"
                               CanUserAddRows="False" SelectionMode="Single" HeadersVisibility="Column">
                         <DataGrid.Columns>
-                            <DataGridTextColumn Header="时间（UTC）" Binding="{Binding CreatedAtUtc, StringFormat=u}"/>
-                            <DataGridTextColumn Header="操作" Binding="{Binding Operation}"/>
-                            <DataGridTextColumn Header="文件" Binding="{Binding Files}"/>
-                            <DataGridTextColumn Header="复制量" Binding="{Binding CopiedSize}"/>
-                            <DataGridTextColumn Header="编号" Binding="{Binding Id}" Width="*"/>
+                            <DataGridTextColumn Header="{loc:Tr gui.backup.col.time_utc}" Binding="{Binding CreatedAtUtc, StringFormat=u}"/>
+                            <DataGridTextColumn Header="{loc:Tr gui.backup.col.operation}" Binding="{Binding Operation}"/>
+                            <DataGridTextColumn Header="{loc:Tr gui.backup.col.files}" Binding="{Binding Files}"/>
+                            <DataGridTextColumn Header="{loc:Tr gui.backup.col.copied}" Binding="{Binding CopiedSize}"/>
+                            <DataGridTextColumn Header="{loc:Tr gui.backup.col.id}" Binding="{Binding Id}" Width="*"/>
                         </DataGrid.Columns>
                     </DataGrid>
                 </DockPanel>

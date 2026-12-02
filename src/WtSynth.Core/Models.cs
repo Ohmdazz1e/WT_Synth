@@ -136,16 +136,16 @@ public sealed record CopyPlanDiagnostics(IReadOnlyDictionary<HardlinkFallbackRea
         {
             string label = reason switch
             {
-                HardlinkFallbackReason.ForceCopy => "已启用强制复制",
-                HardlinkFallbackReason.Standalone => "独立兼容模式",
-                HardlinkFallbackReason.UnsupportedFilesystem => "目标文件系统不支持硬链接",
-                HardlinkFallbackReason.CrossVolume => "来源与目标跨卷",
+                HardlinkFallbackReason.ForceCopy => L.T("core.copy.reason.force_copy"),
+                HardlinkFallbackReason.Standalone => L.T("core.copy.reason.standalone"),
+                HardlinkFallbackReason.UnsupportedFilesystem => L.T("core.copy.reason.unsupported_fs"),
+                HardlinkFallbackReason.CrossVolume => L.T("core.copy.reason.cross_volume"),
                 _ => reason.ToString()
             };
-            yield return $"{label}，预计物理复制 {Hashing.FormatBytes(bytes)}。";
+            yield return L.F("core.copy.hint.reason", label, Hashing.FormatBytes(bytes));
         }
         if (SameDiskCopyBytes > 0)
-            yield return $"预计有 {Hashing.FormatBytes(SameDiskCopyBytes)} 在同卷或同一物理盘内复制。";
+            yield return L.F("core.copy.hint.same_disk", Hashing.FormatBytes(SameDiskCopyBytes));
     }
 }
 

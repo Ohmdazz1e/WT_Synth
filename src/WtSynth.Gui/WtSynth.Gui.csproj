@@ -7,21 +7,22 @@
     <Nullable>enable</Nullable>
     <LangVersion>latest</LangVersion>
     <AssemblyName>WtSynth</AssemblyName>
-    <Version>1.2.1</Version>
-    <FileVersion>1.2.1.0</FileVersion>
-    <InformationalVersion>1.2.1</InformationalVersion>
+    <Version>1.2.2</Version>
+    <FileVersion>1.2.2.0</FileVersion>
+    <InformationalVersion>1.2.2</InformationalVersion>
     <ApplicationIcon>Assets\WtSynth.ico</ApplicationIcon>
     <Authors>OhmDazzle</Authors>
     <Company>OhmDazzle</Company>
     <Copyright>Copyright © 2026 OhmDazzle</Copyright>
     <RepositoryUrl>https://github.com/Ohmdazz1e/WT_Synth</RepositoryUrl>
-    <Product>WtSynth — 战争雷霆离线版多版本合成与校验工具</Product>
-    <Description>WOP 多版本离线合成、升级/降级与 SHA-256 完整性校验工具</Description>
+    <Product>WtSynth — War Thunder Offline Multi-Version Synthesizer &amp; Verifier</Product>
+    <Description>War Thunder Offline (WOP) multi-version synthesizer, updater, backup manager, and SHA-256 verifier</Description>
     <IncludeNativeLibrariesForSelfExtract>true</IncludeNativeLibrariesForSelfExtract>
   </PropertyGroup>
   <ItemGroup>
     <ProjectReference Include="..\WtSynth.Core\WtSynth.Core.csproj" />
     <Resource Include="Assets\WtSynth.ico" />
+    <EmbeddedResource Include="Localization\*.json" WithCulture="false" />
   </ItemGroup>
   <ItemGroup>
     <EmbeddedResource Include="..\..\recipes\*.wtrecipe.br" LinkBase="BuiltinRecipes" Condition="Exists('..\..\recipes')" />

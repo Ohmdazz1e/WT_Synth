@@ -52,6 +52,6 @@ public sealed class NullObjectProvider : IObjectProvider
     public bool TryGetObjectInfo(string sha256, out PackedObjectEntry? entry) { entry = null; return false; }
     public IReadOnlyList<RecipeDocument> GetEmbeddedRecipes() => Array.Empty<RecipeDocument>();
     public Task ExtractObjectToFileAsync(string sha256, string destinationPath, bool verifySha256 = true, CancellationToken ct = default)
-        => throw new InvalidOperationException($"No object provider available for {sha256}");
+        => throw new InvalidOperationException(L.F("core.err.no_object_provider", sha256));
     public void Dispose() { }
 }
