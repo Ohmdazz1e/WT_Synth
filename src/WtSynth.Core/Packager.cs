@@ -46,12 +46,14 @@ public static class Packager
         IProgress<ProgressUpdate>? progress = null,
         CancellationToken ct = default,
         IReadOnlyList<string>? referenceManifestPaths = null,
-        int maxParallelism = 0)
+        int maxParallelism = 0,
+        IEnumerable<string>? enabledOptionalGroups = null)
     {
         if (wopSources.Count == 0)
             throw new ArgumentException(L.T("core.err.pack_need_source"), nameof(wopSources));
 
         var sw = System.Diagnostics.Stopwatch.StartNew();
+        var enabledGroups = Classification.BuildEnabledOptionalGroups(includeOptionalInfantry, enabledOptionalGroups);
         var referenceManifests = await PackReferenceManifest.LoadAllAsync(referenceManifestPaths, reuseMode, ct);
         int referenceCount = referenceOnlinePools.Count + referenceManifests.Count;
         var objectsToPack = new Dictionary<string, (string SourceFilePath, long Size, string SampleRelPath)>(StringComparer.OrdinalIgnoreCase);
@@ -73,42 +75,51 @@ public static class Packager
             {
                 ct.ThrowIfCancellationRequested();
 
-                bool isInfantry = entry.Role == FileRole.OptionalDlc
-                    && string.Equals(entry.OptionalGroup, Classification.OptionalGroupInfantry, StringComparison.OrdinalIgnoreCase);
+                var (effectiveRole, effectiveGroup) = Classification.ResolveEffectiveClassification(entry);
+                var normalizedEntry = effectiveRole == entry.Role && string.Equals(effectiveGroup, entry.OptionalGroup, StringComparison.OrdinalIgnoreCase)
+                    ? entry
+                    : new RecipeFileEntry
+                    {
+                        RelPath = entry.RelPath,
+                        Size = entry.Size,
+                        QuickHash = entry.QuickHash,
+                        Sha256 = entry.Sha256,
+                        Role = effectiveRole,
+                        OptionalGroup = effectiveGroup
+                    };
 
-                if (isInfantry)
+                if (effectiveRole == FileRole.OptionalDlc)
                 {
-                    bool forceInclude = diffSelection?.ForceIncludeOptionalRelPaths.Contains(entry.RelPath) == true;
-                    bool excludedByUser = diffSelection?.IsExcludedByUserOrPattern(entry.RelPath) == true;
-                    if (!forceInclude && (!includeOptionalInfantry || excludedByUser))
+                    bool included = Classification.IsOptionalEntryIncluded(normalizedEntry, enabledGroups, diffSelection);
+                    if (!included)
                     {
                         skippedOptCount++;
-                        skippedOptBytes += entry.Size;
-                        keptRecipeFiles.Add(entry); // Keep optional entry in recipe metadata as before unless explicitly removed
+                        skippedOptBytes += normalizedEntry.Size;
+                        keptRecipeFiles.Add(normalizedEntry); // Keep optional entry metadata in recipe, strictly zero payload packed
                         continue;
                     }
                 }
-                else if (diffSelection != null && diffSelection.IsExcludedByUserOrPattern(entry.RelPath))
+                else if (diffSelection != null && diffSelection.IsExcludedByUserOrPattern(normalizedEntry.RelPath))
                 {
                     excludedUserCount++;
-                    excludedUserBytes += entry.Size;
+                    excludedUserBytes += normalizedEntry.Size;
                     continue;
                 }
 
-                keptRecipeFiles.Add(entry);
+                keptRecipeFiles.Add(normalizedEntry);
 
                 // Core / Shell / UserInit are ALWAYS bundled.
                 // In BetterCompatibilityModelsOnly mode, non-model files (win64, sound, levels, ui, video, locales, patch) are ALSO always bundled.
                 // In AbsoluteCompatibilityStandalone mode, ALL files are bundled independently for 100% cross-major-version compatibility!
-                bool eligibleForOnlineReuse = Classification.IsEligibleForOnlineReuse(entry, reuseMode);
+                bool eligibleForOnlineReuse = Classification.IsEligibleForOnlineReuse(normalizedEntry, reuseMode);
 
-                if (eligibleForOnlineReuse && referenceCount > 0 && referenceManifests.All(manifest => manifest.Matches(entry)))
+                if (eligibleForOnlineReuse && referenceCount > 0 && referenceManifests.All(manifest => manifest.Matches(normalizedEntry)))
                 {
                     bool allPoolsHaveExact = true;
                     foreach (var pool in referenceOnlinePools)
                     {
-                        var (match, _) = pool.FindBestMatch(entry, targetVolumeRoot: null,
-                            verifyFullSha256: WtPackCompression.IsSegmentDeltaPath(entry.RelPath));
+                        var (match, _) = pool.FindBestMatch(normalizedEntry, targetVolumeRoot: null,
+                            verifyFullSha256: WtPackCompression.IsSegmentDeltaPath(normalizedEntry.RelPath));
                         if (match == null)
                         {
                             allPoolsHaveExact = false;
@@ -119,17 +130,17 @@ public static class Packager
                     if (allPoolsHaveExact)
                     {
                         skippedDonorCount++;
-                        skippedDonorBytes += entry.Size;
+                        skippedDonorBytes += normalizedEntry.Size;
                         continue;
                     }
                 }
 
-                if (!objectsToPack.ContainsKey(entry.Sha256))
+                if (!objectsToPack.ContainsKey(normalizedEntry.Sha256))
                 {
-                    string srcPath = Path.Combine(goldenRoot, entry.RelPath.Replace('/', Path.DirectorySeparatorChar));
+                    string srcPath = Path.Combine(goldenRoot, normalizedEntry.RelPath.Replace('/', Path.DirectorySeparatorChar));
                     if (!File.Exists(srcPath))
                         throw new FileNotFoundException(L.F("core.err.golden_file_missing", srcPath));
-                    objectsToPack[entry.Sha256] = (srcPath, entry.Size, entry.RelPath);
+                    objectsToPack[normalizedEntry.Sha256] = (srcPath, normalizedEntry.Size, normalizedEntry.RelPath);
                 }
             }
 
@@ -184,7 +195,10 @@ public static class Packager
                 allowDelta ? (relPath, token) => WtPackCompression.FindCommonBase(relPath, pools, fingerprints, token) : null);
             ct.ThrowIfCancellationRequested();
 
-            string desc = description ?? $"WOP Pack ({string.Join(", ", effectiveRecipes.Select(r => r.WopVersion))}); reuseMode={reuseMode}; optionalInfantry={includeOptionalInfantry}";
+            string extraOptDesc = enabledGroups.Count == 0
+                ? ""
+                : $"; optionalGroups={string.Join(",", enabledGroups.OrderBy(g => g, StringComparer.OrdinalIgnoreCase))}";
+            string desc = description ?? $"WOP Pack ({string.Join(", ", effectiveRecipes.Select(r => r.WopVersion))}); reuseMode={reuseMode}; optionalInfantry={enabledGroups.Contains(Classification.OptionalGroupInfantry)}{extraOptDesc}";
             writer.FinalizePackage(desc, reuseMode, footerCompression: compressionLevel is CompressionLevel.Fastest or CompressionLevel.NoCompression
                 ? CompressionLevel.Fastest : CompressionLevel.SmallestSize);
             primaryOutput = writer.PrimaryOutputPath;

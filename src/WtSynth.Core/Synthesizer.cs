@@ -8,6 +8,10 @@ public sealed class SynthesisResult
     public int CopiedCount { get; set; }
     public int ExtractedCount { get; set; }
     public int SkippedOptionalCount { get; set; }
+    public int SkippedMissingCount { get; set; }
+    public int SkippedCoreMissingCount { get; set; }
+    public long SkippedMissingBytes { get; set; }
+    public List<SkippedMissingFileRecord> SkippedMissingFiles { get; set; } = new();
     public int PreservedUserInitCount { get; set; }
     public int PreservedHardlinkCount { get; set; }
     public double ElapsedSeconds { get; set; }
@@ -33,20 +37,24 @@ public static class Synthesizer
         bool overwriteExistingUserInit = false,
         bool verifyDonorSha256 = false,
         ISet<string>? onlyPaths = null,
-        DiffRetentionSelection? diffSelection = null)
+        DiffRetentionSelection? diffSelection = null,
+        IEnumerable<string>? enabledOptionalGroups = null)
     {
         string targetFull = Path.GetFullPath(targetDirectory);
         string targetVol = Path.GetPathRoot(targetFull) ?? "";
         bool targetSupportsHardlinks = !forceCopy && FileSystemHelper.SupportsHardLinks(targetFull);
         var verifiedBases = new Dictionary<PackDeltaBase, string?>();
+        var enabledGroups = Classification.BuildEnabledOptionalGroups(includeOptionalInfantry, enabledOptionalGroups);
 
         var plan = new SynthesisPlan
         {
             RecipeId = recipe.RecipeId,
             WopVersion = recipe.WopVersion,
+            EngineVersion = recipe.EngineVersion,
             TargetDirectory = targetFull,
             ReuseMode = reuseMode,
-            IncludeOptionalInfantry = includeOptionalInfantry,
+            IncludeOptionalInfantry = enabledGroups.Contains(Classification.OptionalGroupInfantry),
+            EnabledOptionalGroups = enabledGroups.OrderBy(g => g, StringComparer.OrdinalIgnoreCase).ToList(),
             ForceCopyInsteadOfHardlink = forceCopy,
             IsTargetedRepair = onlyPaths != null,
             OverwriteExistingUserInit = overwriteExistingUserInit,
@@ -58,12 +66,23 @@ public static class Synthesizer
             if (onlyPaths != null && !onlyPaths.Contains(entry.RelPath))
                 continue;
 
+            var (effectiveRole, _) = Classification.ResolveEffectiveClassification(entry);
             string destPath = Path.Combine(targetFull, entry.RelPath.Replace('/', Path.DirectorySeparatorChar));
 
             // 1. Preserve existing user_init files unless explicitly overwriting or repairing
-            if (onlyPaths == null && !overwriteExistingUserInit && entry.Role == FileRole.UserInit && File.Exists(destPath))
+            if (onlyPaths == null && !overwriteExistingUserInit && effectiveRole == FileRole.UserInit && File.Exists(destPath))
             {
                 plan.Items.Add(new PlanItem { Entry = entry, Action = PlanAction.KeepExistingUserInit });
+                continue;
+            }
+
+            // 1a. Strictly skip disabled OptionalDlc groups BEFORE any DonorPool or CAS lookup!
+            // Prevents half-baked optional groups (e.g. index-only infantry.rq2/ver or hc_pacific.rq2/ver
+            // triggered via shared SHA-256 or cross-path content-addressed recovery).
+            if (onlyPaths == null && effectiveRole == FileRole.OptionalDlc
+                && !Classification.IsOptionalEntryIncluded(entry, enabledGroups, diffSelection))
+            {
+                plan.Items.Add(new PlanItem { Entry = entry, Action = PlanAction.SkipOptional });
                 continue;
             }
 
@@ -75,21 +94,11 @@ public static class Synthesizer
                     plan.Items.Add(new PlanItem { Entry = entry, Action = PlanAction.KeepExistingUserInit });
                     continue;
                 }
-                if (!File.Exists(destPath) && entry.Role != FileRole.OptionalDlc && diffSelection.IsExcludedByUserOrPattern(entry.RelPath))
+                if (!File.Exists(destPath) && effectiveRole != FileRole.OptionalDlc && diffSelection.IsExcludedByUserOrPattern(entry.RelPath))
                 {
                     plan.Items.Add(new PlanItem { Entry = entry, Action = PlanAction.SkipOptional });
                     continue;
                 }
-            }
-
-            bool effectiveIncludeInfantry = includeOptionalInfantry
-                || (diffSelection?.ForceIncludeOptionalRelPaths.Contains(entry.RelPath) == true);
-            if (entry.Role == FileRole.OptionalDlc && diffSelection != null
-                && diffSelection.HasExplicitFileChoices
-                && !diffSelection.ForceIncludeOptionalRelPaths.Contains(entry.RelPath)
-                && diffSelection.ExcludedRelPaths.Contains(entry.RelPath))
-            {
-                effectiveIncludeInfantry = false;
             }
 
             bool hasProviderObj = provider.TryGetObjectInfo(entry.Sha256, out var objInfo) && objInfo != null;
@@ -106,9 +115,9 @@ public static class Synthesizer
             bool preferDonorFirst = reuseMode switch
             {
                 ReuseMode.SmallerSizeAllMatching =>
-                    entry.Role is FileRole.ClientAsset or FileRole.OptionalDlc || hasWopDonor,
+                    effectiveRole is FileRole.ClientAsset or FileRole.OptionalDlc || hasWopDonor,
                 ReuseMode.BetterCompatibilityModelsOnly =>
-                    (entry.Role is FileRole.ClientAsset or FileRole.OptionalDlc && isModelOrTex) || (hasWopDonor && !hasProviderObj),
+                    (effectiveRole is FileRole.ClientAsset or FileRole.OptionalDlc && isModelOrTex) || (hasWopDonor && !hasProviderObj),
                 ReuseMode.AbsoluteCompatibilityStandalone =>
                     false,
                 _ => false
@@ -144,7 +153,7 @@ public static class Synthesizer
 
             // 3b. Compatibility mode graceful fallback: if user chose BetterCompatibilityModelsOnly
             //     with a SmallerSize .wtpack, fall back to exact-matching DonorPool rather than failing.
-            if (!preferDonorFirst && (entry.Role is FileRole.ClientAsset or FileRole.OptionalDlc || hasWopDonor))
+            if (!preferDonorFirst && (effectiveRole is FileRole.ClientAsset or FileRole.OptionalDlc || hasWopDonor))
             {
                 var (match, byContent) = donorPool.FindBestMatch(entry, targetVol, verifyMatch);
                 if (match != null)
@@ -165,21 +174,70 @@ public static class Synthesizer
                 }
             }
 
-            // 4. Optional DLC missing (infantry) -> skip gracefully unless user explicitly required it
-            if (entry.Role == FileRole.OptionalDlc && !effectiveIncludeInfantry)
-            {
-                plan.Items.Add(new PlanItem { Entry = entry, Action = PlanAction.SkipOptional });
-                continue;
-            }
-
-            // 5. Truly unresolved
+            // 4. Truly unresolved
             plan.Items.Add(new PlanItem { Entry = entry, Action = PlanAction.MissingUnresolved, ProviderIssue = providerIssue });
         }
+
+        if (onlyPaths == null)
+            plan.AutoSkippedOptionalGroups = EnforceAtomicOptionalGroups(plan.Items, diffSelection);
 
         plan.CopyDiagnostics = StorageTopology.DescribeCopies(plan.Items, targetFull, forceCopy,
             standalone: reuseMode == ReuseMode.AbsoluteCompatibilityStandalone);
         donorPool.FlushCache();
         return plan;
+    }
+
+    /// <summary>
+    /// Ensures coupled optional groups (infantry, vulkan, ulq, hc_pacific) are never partially written:
+    /// if any file in an atomic optional group was skipped and the user did not explicitly cherry-pick
+    /// individual files from that group, all remaining files in that group are collapsed to SkipOptional.
+    /// </summary>
+    internal static List<string> EnforceAtomicOptionalGroups(List<PlanItem> items, DiffRetentionSelection? diffSelection)
+    {
+        var collapsed = new List<string>();
+        var byGroup = new Dictionary<string, List<PlanItem>>(StringComparer.OrdinalIgnoreCase);
+
+        foreach (var item in items)
+        {
+            var (role, group) = Classification.ResolveEffectiveClassification(item.Entry);
+            if (role != FileRole.OptionalDlc || string.IsNullOrEmpty(group) || !Classification.AtomicOptionalGroups.Contains(group))
+                continue;
+
+            if (!byGroup.TryGetValue(group, out var list))
+            {
+                list = new List<PlanItem>();
+                byGroup[group] = list;
+            }
+            list.Add(item);
+        }
+
+        foreach (var (group, groupItems) in byGroup)
+        {
+            bool hasManualCherryPick = diffSelection?.HasExplicitFileChoices == true
+                && groupItems.Any(i => diffSelection.ForceIncludeOptionalRelPaths.Contains(i.Entry.RelPath));
+            if (hasManualCherryPick)
+                continue;
+
+            bool hasSkipped = groupItems.Any(i => i.Action == PlanAction.SkipOptional);
+            bool hasResolved = groupItems.Any(i => i.Action is PlanAction.ReuseHardlink or PlanAction.ReuseCopy or PlanAction.ExtractFromProvider);
+            if (!hasSkipped || !hasResolved)
+                continue;
+
+            foreach (var item in groupItems)
+            {
+                if (item.Action is PlanAction.ReuseHardlink or PlanAction.ReuseCopy or PlanAction.ExtractFromProvider)
+                {
+                    item.Action = PlanAction.SkipOptional;
+                    item.DonorFullPath = null;
+                    item.DeltaBasePath = null;
+                    item.MatchedByContentAddress = false;
+                    item.CompressedProviderBytes = 0;
+                }
+            }
+            collapsed.Add(group);
+        }
+
+        return collapsed;
     }
 
     public static async Task<SynthesisResult> ExecuteAsync(
@@ -193,9 +251,10 @@ public static class Synthesizer
         bool createRestorePoint = true,
         SaveInheritanceOptions? saveOptions = null,
         string? saveSource = null,
-        System.Reflection.Assembly? saveTemplateAssembly = null)
+        System.Reflection.Assembly? saveTemplateAssembly = null,
+        MissingSkipPolicy missingSkipPolicy = MissingSkipPolicy.Disallow)
     {
-        ValidatePlan(plan);
+        ValidatePlan(plan, missingSkipPolicy);
         string root = Path.GetFullPath(plan.TargetDirectory);
         bool existing = Directory.Exists(Path.Combine(root, "client"))
             || Directory.Exists(Path.Combine(root, "Save")) || File.Exists(Path.Combine(root, "wtsynth_state.json"));
@@ -232,7 +291,7 @@ public static class Synthesizer
             var decoded = await StageCompressedObjectsAsync(writes, provider, instance, progress, ct, maxParallelism, storage);
             instance.StartWriting();
             var result = await ExecutePlanAsync(plan, provider, instance, markHardlinksReadOnly, verifyExtractedSha256,
-                maxParallelism, progress, ct, decoded, storage, preserved);
+                maxParallelism, progress, ct, decoded, storage, preserved, missingSkipPolicy);
             if (saveOptions != null && saveOptions.Mode != SaveInheritanceMode.None)
             {
                 instance.ForgetWrittenHashes(saves.Files);
@@ -297,6 +356,45 @@ public static class Synthesizer
         .Where(item => item.Action == PlanAction.MissingUnresolved)
         .Select(item => item.ProviderIssue ?? item.Entry.RelPath);
 
+    public static IEnumerable<string> DescribeCoreMissing(IEnumerable<PlanItem> items) => items
+        .Where(item => item.Action == PlanAction.MissingUnresolved
+            && Classification.IsCoreRole(Classification.ResolveEffectiveClassification(item.Entry).Role))
+        .Select(item => item.ProviderIssue ?? item.Entry.RelPath);
+
+    internal static List<SkippedMissingFileRecord> CollectSkippedMissingRecords(IEnumerable<PlanItem> items) => items
+        .Where(item => item.Action == PlanAction.MissingUnresolved)
+        .Select(item =>
+        {
+            var (role, group) = Classification.ResolveEffectiveClassification(item.Entry);
+            return new SkippedMissingFileRecord(
+                item.Entry.RelPath,
+                role,
+                group,
+                item.Entry.Size,
+                item.Entry.Sha256,
+                Classification.IsCoreRole(role),
+                item.ProviderIssue);
+        })
+        .OrderByDescending(r => r.IsCore)
+        .ThenByDescending(r => r.Size)
+        .ThenBy(r => r.RelPath, StringComparer.OrdinalIgnoreCase)
+        .ToList();
+
+    internal static string GetManagerVersion()
+    {
+        var asm = System.Reflection.Assembly.GetEntryAssembly() ?? typeof(Synthesizer).Assembly;
+        var infoAttr = asm.GetCustomAttributes(typeof(System.Reflection.AssemblyInformationalVersionAttribute), false)
+            .OfType<System.Reflection.AssemblyInformationalVersionAttribute>()
+            .FirstOrDefault();
+        if (!string.IsNullOrWhiteSpace(infoAttr?.InformationalVersion))
+        {
+            string raw = infoAttr.InformationalVersion;
+            int plus = raw.IndexOf('+');
+            return plus > 0 ? raw[..plus] : raw;
+        }
+        return asm.GetName().Version?.ToString() ?? "unknown";
+    }
+
     internal static async Task<Dictionary<PlanItem, string>> StageCompressedObjectsAsync(
         IEnumerable<PlanItem> items, IObjectProvider provider, InstanceTransaction instance,
         IProgress<ProgressUpdate>? progress, CancellationToken ct, int maxParallelism, StorageTopology storage)
@@ -354,13 +452,22 @@ public static class Synthesizer
                 && Classification.IsSafeToHardlink(item.Entry) && !saveWrites.Contains(item.Entry.RelPath))
             .Select(item => item.Entry.RelPath).ToHashSet(InstancePaths.Comparer);
 
-    private static void ValidatePlan(SynthesisPlan plan)
+    private static void ValidatePlan(SynthesisPlan plan, MissingSkipPolicy missingSkipPolicy = MissingSkipPolicy.Disallow)
     {
         if (plan.MissingCount > 0)
         {
-            var sample = string.Join(WtSynthLocalization.ListSeparator, DescribeMissing(plan.Items).Take(5));
-            throw new InvalidOperationException(
-                L.F("core.err.cannot_synthesize_missing", plan.MissingCount, Hashing.FormatBytes(plan.MissingBytes), sample));
+            if (missingSkipPolicy == MissingSkipPolicy.Disallow)
+            {
+                var sample = string.Join(WtSynthLocalization.ListSeparator, DescribeMissing(plan.Items).Take(5));
+                throw new InvalidOperationException(
+                    L.F("core.err.cannot_synthesize_missing", plan.MissingCount, Hashing.FormatBytes(plan.MissingBytes), sample));
+            }
+            if (missingSkipPolicy == MissingSkipPolicy.AllowNonCoreOnly && plan.CoreMissingCount > 0)
+            {
+                var coreSample = string.Join(WtSynthLocalization.ListSeparator, DescribeCoreMissing(plan.Items).Take(5));
+                throw new InvalidOperationException(
+                    L.F("core.err.cannot_skip_core_missing", plan.CoreMissingCount, Hashing.FormatBytes(plan.CoreMissingBytes), coreSample));
+            }
         }
 
         // Guard against synthesizing directly into a genuine online War Thunder donor directory!
@@ -377,7 +484,8 @@ public static class Synthesizer
     internal static async Task<SynthesisResult> ExecutePlanAsync(SynthesisPlan plan, IObjectProvider provider,
         InstanceTransaction instance, bool markHardlinksReadOnly, bool verifyExtractedSha256, int maxParallelism,
         IProgress<ProgressUpdate>? progress, CancellationToken ct, IReadOnlyDictionary<PlanItem, string> decoded,
-        StorageTopology storage, IReadOnlySet<PlanItem>? preserved = null)
+        StorageTopology storage, IReadOnlySet<PlanItem>? preserved = null,
+        MissingSkipPolicy missingSkipPolicy = MissingSkipPolicy.Disallow)
     {
         string targetNorm = instance.Root;
         var sw = System.Diagnostics.Stopwatch.StartNew();
@@ -510,6 +618,7 @@ public static class Synthesizer
 
         sw.Stop();
 
+        var skippedMissing = CollectSkippedMissingRecords(plan.Items);
         var result = new SynthesisResult
         {
             TargetDirectory = targetNorm,
@@ -518,6 +627,10 @@ public static class Synthesizer
             CopiedCount = copied,
             ExtractedCount = extracted,
             SkippedOptionalCount = skippedOpt,
+            SkippedMissingCount = skippedMissing.Count,
+            SkippedCoreMissingCount = skippedMissing.Count(r => r.IsCore),
+            SkippedMissingBytes = skippedMissing.Sum(r => r.Size),
+            SkippedMissingFiles = skippedMissing,
             PreservedUserInitCount = keptUser,
             PreservedHardlinkCount = preserved?.Count ?? 0,
             ElapsedSeconds = Math.Round(sw.Elapsed.TotalSeconds, 2)
@@ -525,13 +638,28 @@ public static class Synthesizer
 
         // Write synthesis receipt for future diagnostics/upgrades
         string statePath = Path.Combine(targetNorm, "wtsynth_state.json");
+        string operation = plan.OperationOverride ?? (plan.IsTargetedRepair ? "repair" : "synthesize");
         var receipt = new
         {
+            schemaVersion = 2,
+            managerName = "WtSynth",
+            managerVersion = GetManagerVersion(),
+            runtimeVersion = $"{System.Runtime.InteropServices.RuntimeInformation.FrameworkDescription} | {System.Runtime.InteropServices.RuntimeInformation.OSDescription}",
+            operation,
             recipeId = plan.RecipeId,
             wopVersion = plan.WopVersion,
+            engineVersion = plan.EngineVersion,
+            reuseMode = plan.ReuseMode.ToString(),
+            enabledOptionalGroups = plan.EnabledOptionalGroups,
+            autoSkippedOptionalGroups = plan.AutoSkippedOptionalGroups,
+            missingSkipPolicy = missingSkipPolicy.ToString(),
             synthesizedAtUtc = DateTime.UtcNow.ToString("O"),
             provider = provider.ProviderName,
             donors = plan.Donors.Select(d => new { d.Label, d.RootPath, d.DetectedVersion }),
+            skippedMissingCount = result.SkippedMissingCount,
+            skippedCoreMissingCount = result.SkippedCoreMissingCount,
+            skippedMissingBytes = result.SkippedMissingBytes,
+            skippedMissingFiles = skippedMissing,
             result
         };
         ct.ThrowIfCancellationRequested();

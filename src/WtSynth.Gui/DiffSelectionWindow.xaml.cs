@@ -30,7 +30,9 @@ public sealed class DiffRowItem : INotifyPropertyChanged
     public string RelPath => Entry.RelPath;
     public DiffFileCategory Category => Entry.Category;
     public FileRole Role => Entry.Role;
-    public string RoleText => Entry.Role.ToString();
+    public string RoleText => Entry.Role == FileRole.OptionalDlc && !string.IsNullOrWhiteSpace(Entry.OptionalGroup)
+        ? $"{Entry.Role} ({Entry.OptionalGroup})"
+        : Entry.Role.ToString();
     public long Size => Entry.Size;
     public string SizeText => Hashing.FormatBytes(Entry.Size);
     public string Notes => Entry.Notes;

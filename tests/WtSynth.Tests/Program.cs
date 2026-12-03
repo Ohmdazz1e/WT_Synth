@@ -55,6 +55,8 @@ internal static partial class Program
             (nameof(V3OnlinePackage), V3OnlinePackage),
             (nameof(OnlinePackReferenceManifest), OnlinePackReferenceManifest),
             (nameof(OfflineDecalCacheBundled), OfflineDecalCacheBundled),
+            (nameof(OptionalGroupsStrictSkipAndNoHalfBakedInfantry), OptionalGroupsStrictSkipAndNoHalfBakedInfantry),
+            (nameof(SkipMissingPolicyAndReceiptRecording), SkipMissingPolicyAndReceiptRecording),
             (nameof(V3SegmentedUiAndSound), V3SegmentedUiAndSound),
             (nameof(IgnoreBackupStorage), IgnoreBackupStorage),
             (nameof(SignedUpdateDownload), SignedUpdateDownload),
@@ -216,6 +218,322 @@ internal static partial class Program
         Equal(oldWop, decal, "DDSx-decal-bytes");
         Equal(oldWop, "client/cache/dx12.cache", "user-gpu-cache");
         Equal(oldWop, "client/cache/browser/LocalPrefs.json", "user-browser-cache");
+    }
+
+    private static async Task OptionalGroupsStrictSkipAndNoHalfBakedInfantry(string root)
+    {
+        // 1. Classification & hard-exclusion assertions
+        Check(Classification.ShouldExcludeDuringIngest("wtsynth_state.json"), "wtsynth_state.json must be excluded");
+        Check(Classification.ShouldExcludeDuringIngest("data/lan-autostart.log"), "data/lan-autostart.log must be excluded");
+        Check(Classification.ShouldExcludeDuringIngest("baseline.wtrecipe.br"), "standalone recipes must be excluded");
+        Check(!WopDeltaEngine.IsSafeToDeleteOnMigration("client/UserSkins/a.dds"), "UserSkins must be protected on migration");
+        Check(!WopDeltaEngine.IsSafeToDeleteOnMigration("client/UserMissions/a.blk"), "UserMissions must be protected on migration");
+        Check(!WopDeltaEngine.IsSafeToDeleteOnMigration("client/Screenshots/a.jpg"), "Screenshots must be protected on migration");
+        Check(!WopDeltaEngine.IsSafeToDeleteOnMigration("client/ReplayHits/a.dat"), "ReplayHits must be protected on migration");
+        Check(!WopDeltaEngine.IsSafeToDeleteOnMigration("data/active-save.txt"), "active-save.txt must be protected on migration");
+
+        static void AssertGroup(string rel, FileRole expectedRole, string? expectedGroup)
+        {
+            var (role, grp) = Classification.ClassifyWopFile(rel);
+            Check(role == expectedRole && string.Equals(grp, expectedGroup, StringComparison.OrdinalIgnoreCase),
+                $"Expected {rel} => ({expectedRole}, {expectedGroup}), got ({role}, {grp})");
+        }
+
+        // Default-excluded optional groups
+        AssertGroup("client/compiledShaders/gameDX12.ps50-stcode-windows-arm64ec.dll", FileRole.OptionalDlc, Classification.OptionalGroupRedundant);
+        AssertGroup("client/launcher.exe", FileRole.OptionalDlc, Classification.OptionalGroupRedundant);
+        AssertGroup("client/win64/BEClient_x64.dll", FileRole.OptionalDlc, Classification.OptionalGroupRedundant);
+        AssertGroup("CONTINUE.md", FileRole.OptionalDlc, Classification.OptionalGroupRedundant);
+        AssertGroup("backend/test_modes.py", FileRole.OptionalDlc, Classification.OptionalGroupRedundant);
+        AssertGroup("client/levels/hvg_granitograd.bin", FileRole.OptionalDlc, Classification.OptionalGroupInfantry);
+        AssertGroup("client/sound/infantry_weapon.bank", FileRole.OptionalDlc, Classification.OptionalGroupInfantry);
+        AssertGroup("client/content/infantry.rq2", FileRole.OptionalDlc, Classification.OptionalGroupInfantry);
+        AssertGroup("client/compiledShaders/gameSpirV.bindless.ps50.shdump.bin", FileRole.OptionalDlc, Classification.OptionalGroupVulkan);
+        AssertGroup("client/compiledShaders/game.compatibilityDX12.ps50.shdump.bin", FileRole.OptionalDlc, Classification.OptionalGroupUlq);
+        AssertGroup("client/content/hc_pacific/video/honolulu.ivf", FileRole.OptionalDlc, Classification.OptionalGroupPacific);
+        AssertGroup("client/content/hc_pacific.rq2", FileRole.OptionalDlc, Classification.OptionalGroupPacific);
+
+        // Default-included assets must remain non-optional
+        AssertGroup("client/compiledShaders/gameDX12.ps50.shdump.bin", FileRole.ClientCore, null);
+        AssertGroup("client/compiledShaders/game.ps50-stcode-windows-x86_64.dll", FileRole.ClientCore, null);
+        AssertGroup("client/win64/openxr_loader.dll", FileRole.ClientAsset, null);
+        AssertGroup("client/win64/NvCameraSDK64.dll", FileRole.ClientAsset, null);
+        AssertGroup("client/win64/nvngx_dlss.dll", FileRole.ClientAsset, null);
+        AssertGroup("client/content.hq/hq_tex/res/hair.dxp.bin", FileRole.ClientAsset, null);
+        AssertGroup("client/video/unitModifications/demo.ivf", FileRole.ClientAsset, null);
+        AssertGroup("client/locales/fr.pak", FileRole.ClientAsset, null);
+        AssertGroup("client/levels/guadalcanal.bin", FileRole.ClientAsset, null);
+        AssertGroup("client/content/base/res/soldiers.grp", FileRole.ClientAsset, null);
+        AssertGroup("runtime/python/DLLs/tk86t.dll", FileRole.Shell, null);
+
+        // 2. End-to-end repro of the 9-byte SHA-256 & hq_tex collision bug:
+        //    Online client has ZERO infantry & ZERO hc_pacific, but HAS pkg_Chinese.rq2 (same SHA as infantry.rq2/ver
+        //    and hc_pacific.rq2/ver) and hq_tex hair.dxp.bin (same SHA as pkg_infantry_hq hair.dxp.bin).
+        string golden = At(root, "golden");
+        string online = At(root, "online");
+        const string sharedVerBytes = "2.61.0.11";
+        const string sharedHairBytes = "shared-hair-texture-bytes";
+
+        Put(golden, "client/compiledShaders/gameDX12.ps50.shdump.bin", "dx12-shader");
+        Put(golden, "client/compiledShaders/gameDX12.ps50-stcode-windows-arm64ec.dll", "arm64-dead");
+        Put(golden, "client/compiledShaders/gameSpirV.ps50.shdump.bin", "vulkan-shader");
+        Put(golden, "client/compiledShaders/game.compatibility.ps50.shdump.bin", "ulq-shader");
+        Put(golden, "client/launcher.exe", "online-launcher");
+        Put(golden, "client/content/pkg_Chinese.rq2", sharedVerBytes);
+        Put(golden, "client/content/infantry.rq2", sharedVerBytes);
+        Put(golden, "client/content/infantry.ver", sharedVerBytes);
+        Put(golden, "client/content.hq/hq_tex/res/hair.dxp.bin", sharedHairBytes);
+        Put(golden, "client/content.hq/pkg_infantry_hq/res/hair.dxp.bin", sharedHairBytes);
+        Put(golden, "client/content/pkg_infantry/res/body.grp", "infantry-body-only-in-wop");
+        Put(golden, "client/levels/hvg_granitograd.bin", "infantry-map-bytes");
+        Put(golden, "client/sound/infantry_weapon.bank", "infantry-sound-bytes");
+        Put(golden, "client/content/hc_pacific.rq2", sharedVerBytes);
+        Put(golden, "client/content/hc_pacific.ver", sharedVerBytes);
+        Put(golden, "client/content/hc_pacific/video/honolulu.ivf", "pacific-video-bytes");
+        Put(golden, "client/levels/guadalcanal.bin", "normal-air-map");
+        Put(golden, "CONTINUE.md", "dev-notes");
+        Put(golden, "backend/test_sample.py", "unit-test");
+        Put(golden, "wtsynth_state.json", "{\"old\":true}");
+
+        Put(online, "content/pkg_Chinese.rq2", sharedVerBytes);
+        Put(online, "content.hq/hq_tex/res/hair.dxp.bin", sharedHairBytes);
+
+        var recipe = await RecipeSerializer.IngestOfflineDirectoryAsync(golden);
+        Check(recipe.Files.All(f => f.RelPath != "wtsynth_state.json"), "wtsynth_state.json must not be ingested");
+
+        var onlinePool = new DonorPool();
+        await onlinePool.AddDonorDirectoryAsync(online);
+
+        // Pack with BetterCompatibilityModelsOnly (so pkg_Chinese.rq2 IS bundled into CAS -> SHA-256 collides with infantry.rq2/hc_pacific.rq2!)
+        var packRes = await Packager.BuildPackageAsync(
+            [(recipe, golden)],
+            [onlinePool],
+            At(root, "better.wtpack"),
+            reuseMode: ReuseMode.BetterCompatibilityModelsOnly,
+            includeOptionalInfantry: false);
+
+        // Only 3 non-optional non-reused objects should be packed: gameDX12.ps50.shdump.bin, pkg_Chinese.rq2, guadalcanal.bin
+        // (hair.dxp.bin is reused from online; ALL 5 optional groups are strictly skipped!)
+        Check(packRes.PackedUniqueObjects == 3, $"Expected 3 packed objects, got {packRes.PackedUniqueObjects}");
+
+        // Synthesize against online donor (which has sharedVerBytes + sharedHairBytes) with default options
+        string synthOut = At(root, "synth-out");
+        using (var reader = WtPackReader.Open(packRes.OutputPath))
+        {
+            // Also simulate a LEGACY recipe where hvg_granitograd.bin and arm64ec were saved with old ClientAsset/ClientCore roles
+            var legacyRecipe = new RecipeDocument
+            {
+                RecipeId = recipe.RecipeId,
+                WopVersion = recipe.WopVersion,
+                EngineVersion = recipe.EngineVersion,
+                Files = recipe.Files.Select(f => new RecipeFileEntry
+                {
+                    RelPath = f.RelPath,
+                    Size = f.Size,
+                    QuickHash = f.QuickHash,
+                    Sha256 = f.Sha256,
+                    Role = f.RelPath is "client/levels/hvg_granitograd.bin" or "client/compiledShaders/gameDX12.ps50-stcode-windows-arm64ec.dll"
+                        ? FileRole.ClientCore : f.Role,
+                    OptionalGroup = f.RelPath is "client/levels/hvg_granitograd.bin" or "client/compiledShaders/gameDX12.ps50-stcode-windows-arm64ec.dll"
+                        ? null : f.OptionalGroup
+                }).ToList()
+            };
+
+            var plan = Synthesizer.BuildPlan(legacyRecipe, onlinePool, reader, synthOut, ReuseMode.BetterCompatibilityModelsOnly,
+                includeOptionalInfantry: false);
+            Check(plan.MissingCount == 0, $"Expected 0 missing in legacy-recipe synthesis, got {plan.MissingCount}");
+            await Synthesizer.ExecuteAsync(plan, reader);
+
+            // Verify ZERO half-baked infantry, pacific, vulkan, ulq, or redundant files were written!
+            foreach (string forbidden in new[]
+            {
+                "client/content/infantry.rq2",
+                "client/content/infantry.ver",
+                "client/content.hq/pkg_infantry_hq/res/hair.dxp.bin",
+                "client/content/pkg_infantry/res/body.grp",
+                "client/levels/hvg_granitograd.bin",
+                "client/sound/infantry_weapon.bank",
+                "client/content/hc_pacific.rq2",
+                "client/content/hc_pacific.ver",
+                "client/content/hc_pacific/video/honolulu.ivf",
+                "client/compiledShaders/gameSpirV.ps50.shdump.bin",
+                "client/compiledShaders/game.compatibility.ps50.shdump.bin",
+                "client/compiledShaders/gameDX12.ps50-stcode-windows-arm64ec.dll",
+                "client/launcher.exe",
+                "CONTINUE.md",
+                "backend/test_sample.py"
+            })
+            {
+                Check(!File.Exists(At(synthOut, forbidden)), $"Disabled optional file must NOT be written: {forbidden}");
+            }
+
+            // Required assets ARE present
+            Equal(synthOut, "client/compiledShaders/gameDX12.ps50.shdump.bin", "dx12-shader");
+            Equal(synthOut, "client/content/pkg_Chinese.rq2", sharedVerBytes);
+            Equal(synthOut, "client/content.hq/hq_tex/res/hair.dxp.bin", sharedHairBytes);
+            Equal(synthOut, "client/levels/guadalcanal.bin", "normal-air-map");
+
+            // Verification against LEGACY recipe must still report healthy (OptionalMissing, zero problems!)
+            var verify = await Verifier.VerifyDirectoryAsync(legacyRecipe, synthOut, VerifyMode.FullSha256);
+            Check(verify.IsHealthy && verify.OptionalMissingCount == 15,
+                $"Expected healthy with 15 OptionalMissing, got problems={verify.ProblemCount}, optMissing={verify.OptionalMissingCount}");
+
+            // CompatibilityEvaluator must also ignore disabled optional groups on legacy recipe
+            var compat = CompatibilityEvaluator.EvaluateExact(onlinePool, legacyRecipe, reader, ReuseMode.BetterCompatibilityModelsOnly);
+            Check(compat.MissingFiles == 0 && compat.TotalRequiredFiles == 4,
+                $"Expected 4 required files and 0 missing, got req={compat.TotalRequiredFiles}, missing={compat.MissingFiles}");
+        }
+
+        // 3. Opt-in via Advanced Options (vulkan group) + individual file override in DiffSelection (launcher.exe)
+        var diffScan = await DiffFileManager.ScanOnlinePackDiffsAsync([golden], [online], ReuseMode.BetterCompatibilityModelsOnly,
+            includeOptionalInfantry: false, enabledOptionalGroups: [Classification.OptionalGroupVulkan]);
+        Check(diffScan.Items.Single(i => i.RelPath == "client/compiledShaders/gameSpirV.ps50.shdump.bin").Keep,
+            "Enabled vulkan group must default to Keep=true in diff review");
+        Check(!diffScan.Items.Single(i => i.RelPath == "client/launcher.exe").Keep,
+            "Disabled redundant group must default to Keep=false in diff review");
+        diffScan.Items.Single(i => i.RelPath == "client/launcher.exe").Keep = true;
+        var customSel = DiffFileManager.BuildSelectionFromEntries(DiffScanContext.OnlinePackCreation, diffScan.Items);
+
+        var optPackRes = await Packager.BuildPackageAsync(
+            [(recipe, golden)],
+            [onlinePool],
+            At(root, "opt.wtpack"),
+            reuseMode: ReuseMode.BetterCompatibilityModelsOnly,
+            includeOptionalInfantry: false,
+            diffSelection: customSel,
+            enabledOptionalGroups: [Classification.OptionalGroupVulkan]);
+        // 3 base + 1 vulkan + 1 launcher.exe = 5 objects
+        Check(optPackRes.PackedUniqueObjects == 5, $"Expected 5 packed objects with vulkan+launcher opt-in, got {optPackRes.PackedUniqueObjects}");
+
+        string optOut = At(root, "opt-synth");
+        using (var optReader = WtPackReader.Open(optPackRes.OutputPath))
+        {
+            var optPlan = Synthesizer.BuildPlan(recipe, onlinePool, optReader, optOut, ReuseMode.BetterCompatibilityModelsOnly,
+                includeOptionalInfantry: false, diffSelection: customSel, enabledOptionalGroups: [Classification.OptionalGroupVulkan]);
+            Check(optPlan.MissingCount == 0, $"Expected 0 missing with opt-in, got {optPlan.MissingCount}");
+            await Synthesizer.ExecuteAsync(optPlan, optReader);
+        }
+        Equal(optOut, "client/compiledShaders/gameSpirV.ps50.shdump.bin", "vulkan-shader");
+        Equal(optOut, "client/launcher.exe", "online-launcher");
+        Check(!File.Exists(At(optOut, "client/content/infantry.rq2")), "Unselected infantry must stay absent");
+
+        // 4. Migration strict skip: delta migration from a clean old WOP must NOT leak disabled optional files via DonorPool or delta pack
+        string oldWop = At(root, "old-wop");
+        Put(oldWop, "client/compiledShaders/gameDX12.ps50.shdump.bin", "dx12-old");
+        Put(oldWop, "client/content/pkg_Chinese.rq2", sharedVerBytes);
+        Put(oldWop, "client/content.hq/hq_tex/res/hair.dxp.bin", sharedHairBytes);
+        Put(oldWop, "client/levels/guadalcanal.bin", "normal-air-map");
+
+        var deltaBuild = await WopDeltaEngine.BuildDeltaPackageAsync(oldWop, golden, At(root, "delta.wtpack"),
+            includeOptionalInfantry: false);
+        Check(deltaBuild.PackedUniqueObjects == 1, $"Delta pack must pack only changed dx12 shader (1 object), got {deltaBuild.PackedUniqueObjects}");
+        using (var deltaReader = WtPackReader.Open(deltaBuild.OutputPath))
+        {
+            var migPool = new DonorPool();
+            await migPool.AddDonorDirectoryAsync(oldWop);
+            var migPlan = WopDeltaEngine.BuildMigrationPlan(deltaReader, migPool, oldWop, oldWop, includeOptionalInfantry: false);
+            Check(migPlan.MissingCount == 0, $"Expected 0 missing in migration plan, got {migPlan.MissingCount}");
+            await WopDeltaEngine.ApplyMigrationAsync(migPlan, deltaReader);
+        }
+        Equal(oldWop, "client/compiledShaders/gameDX12.ps50.shdump.bin", "dx12-shader");
+        Check(!File.Exists(At(oldWop, "client/content/infantry.rq2")), "Migration must not leak infantry.rq2 via shared SHA");
+        Check(!File.Exists(At(oldWop, "client/content/hc_pacific.rq2")), "Migration must not leak hc_pacific.rq2 via shared SHA");
+        Check(!File.Exists(At(oldWop, "client/content.hq/pkg_infantry_hq/res/hair.dxp.bin")), "Migration must not leak pkg_infantry_hq hair via shared SHA");
+        Check(!File.Exists(At(oldWop, "client/levels/hvg_granitograd.bin")), "Migration must not leak hvg_granitograd.bin");
+        Check(!File.Exists(At(oldWop, "client/compiledShaders/gameDX12.ps50-stcode-windows-arm64ec.dll")), "Migration must not leak arm64ec shader");
+
+        // 5. Atomic optional group collapse: partial optional group (one SkipOptional + one resolved) collapses whole group
+        var partialItems = new List<PlanItem>
+        {
+            new() { Entry = new RecipeFileEntry { RelPath = "client/content/infantry.rq2", Role = FileRole.OptionalDlc, OptionalGroup = Classification.OptionalGroupInfantry }, Action = PlanAction.ExtractFromProvider },
+            new() { Entry = new RecipeFileEntry { RelPath = "client/content/pkg_infantry/res/body.grp", Role = FileRole.OptionalDlc, OptionalGroup = Classification.OptionalGroupInfantry }, Action = PlanAction.SkipOptional }
+        };
+        var collapsed = Synthesizer.EnforceAtomicOptionalGroups(partialItems, diffSelection: null);
+        Check(collapsed.Contains(Classification.OptionalGroupInfantry), "Partial infantry group must collapse atomically");
+        Check(partialItems.All(i => i.Action == PlanAction.SkipOptional), "All items in collapsed atomic group must become SkipOptional");
+    }
+
+    private static async Task SkipMissingPolicyAndReceiptRecording(string root)
+    {
+        string golden = At(root, "golden");
+        string online = At(root, "online");
+        Put(golden, "client/aces.vromfs.bin", "core-vromfs");
+        Put(golden, "client/content/present.grp", "present-model");
+        Put(golden, "client/content/missing_asset.grp", "missing-model");
+        Put(online, "content/present.grp", "present-model");
+        Put(online, "content/missing_asset.grp", "missing-model");
+
+        var recipe = await RecipeSerializer.IngestOfflineDirectoryAsync(golden, wopVersionOverride: "WOP 0.9.5");
+        var refPool = new DonorPool();
+        await refPool.AddDonorDirectoryAsync(online);
+        var pack = await Packager.BuildPackageAsync([(recipe, golden)], [refPool], At(root, "small.wtpack"),
+            reuseMode: ReuseMode.SmallerSizeAllMatching);
+
+        // User online client only has present.grp, missing missing_asset.grp (non-core ClientAsset)
+        string userOnline = At(root, "user-online");
+        Put(userOnline, "content/present.grp", "present-model");
+        var userPool = new DonorPool();
+        await userPool.AddDonorDirectoryAsync(userOnline);
+
+        string outNonCore = At(root, "out-noncore");
+        using (var reader = WtPackReader.Open(pack.OutputPath))
+        {
+            var plan = Synthesizer.BuildPlan(recipe, userPool, reader, outNonCore, ReuseMode.SmallerSizeAllMatching);
+            Check(plan.MissingCount == 1 && plan.CoreMissingCount == 0 && plan.NonCoreMissingCount == 1,
+                $"Expected 1 non-core missing, got total={plan.MissingCount}, core={plan.CoreMissingCount}");
+
+            // Default Disallow must throw
+            bool threwDisallow = false;
+            try { await Synthesizer.ExecuteAsync(plan, reader, missingSkipPolicy: MissingSkipPolicy.Disallow); }
+            catch (InvalidOperationException) { threwDisallow = true; }
+            Check(threwDisallow, "Disallow policy must refuse missing files");
+
+            // Plan A AllowNonCoreOnly must succeed and record receipt metadata + skipped missing files
+            var res = await Synthesizer.ExecuteAsync(plan, reader, missingSkipPolicy: MissingSkipPolicy.AllowNonCoreOnly);
+            Check(res.SkippedMissingCount == 1 && res.SkippedCoreMissingCount == 0,
+                $"Expected 1 skipped non-core missing, got {res.SkippedMissingCount}/{res.SkippedCoreMissingCount}");
+            Equal(outNonCore, "client/aces.vromfs.bin", "core-vromfs");
+            Equal(outNonCore, "client/content/present.grp", "present-model");
+            Check(!File.Exists(At(outNonCore, "client/content/missing_asset.grp")), "Skipped missing asset must not exist");
+
+            using var stateDoc = System.Text.Json.JsonDocument.Parse(File.ReadAllText(At(outNonCore, "wtsynth_state.json")));
+            var r = stateDoc.RootElement;
+            Check(r.GetProperty("managerName").GetString() == "WtSynth", "Receipt must record managerName");
+            Check(!string.IsNullOrWhiteSpace(r.GetProperty("managerVersion").GetString()), "Receipt must record managerVersion");
+            Check(!string.IsNullOrWhiteSpace(r.GetProperty("runtimeVersion").GetString()), "Receipt must record runtimeVersion");
+            Check(r.GetProperty("operation").GetString() == "synthesize", "Receipt must record operation");
+            Check(r.GetProperty("missingSkipPolicy").GetString() == "AllowNonCoreOnly", "Receipt must record missingSkipPolicy");
+            Check(r.GetProperty("skippedMissingCount").GetInt32() == 1, "Receipt must record skippedMissingCount");
+            Check(r.GetProperty("skippedCoreMissingCount").GetInt32() == 0, "Receipt must record skippedCoreMissingCount");
+            var skippedArr = r.GetProperty("skippedMissingFiles");
+            Check(skippedArr.GetArrayLength() == 1
+                && skippedArr[0].GetProperty("relPath").GetString() == "client/content/missing_asset.grp"
+                && !skippedArr[0].GetProperty("isCore").GetBoolean(),
+                "Receipt must list skipped missing file details");
+        }
+
+        // Core missing test: no pack provided so client/aces.vromfs.bin (ClientCore) is missing too
+        string outForceCore = At(root, "out-force-core");
+        var corePlan = Synthesizer.BuildPlan(recipe, userPool, NullObjectProvider.Instance, outForceCore, ReuseMode.SmallerSizeAllMatching);
+        Check(corePlan.MissingCount == 2 && corePlan.CoreMissingCount == 1,
+            $"Expected 2 missing (1 core), got total={corePlan.MissingCount}, core={corePlan.CoreMissingCount}");
+
+        bool threwCore = false;
+        try { await Synthesizer.ExecuteAsync(corePlan, NullObjectProvider.Instance, missingSkipPolicy: MissingSkipPolicy.AllowNonCoreOnly); }
+        catch (InvalidOperationException) { threwCore = true; }
+        Check(threwCore, "Plan A AllowNonCoreOnly must block when core files are missing");
+
+        var forceRes = await Synthesizer.ExecuteAsync(corePlan, NullObjectProvider.Instance, missingSkipPolicy: MissingSkipPolicy.AllowAll);
+        Check(forceRes.SkippedMissingCount == 2 && forceRes.SkippedCoreMissingCount == 1,
+            $"AllowAll must skip both files (1 core), got {forceRes.SkippedMissingCount}/{forceRes.SkippedCoreMissingCount}");
+        Equal(outForceCore, "client/content/present.grp", "present-model");
+        using (var forceDoc = System.Text.Json.JsonDocument.Parse(File.ReadAllText(At(outForceCore, "wtsynth_state.json"))))
+        {
+            var r = forceDoc.RootElement;
+            Check(r.GetProperty("missingSkipPolicy").GetString() == "AllowAll", "Receipt must record AllowAll");
+            Check(r.GetProperty("skippedCoreMissingCount").GetInt32() == 1, "Receipt must record skippedCoreMissingCount=1");
+            Check(r.GetProperty("skippedMissingFiles").GetArrayLength() == 2, "Receipt must record both skipped files");
+        }
     }
 
     private static async Task ArchiveRoundTrip(string root)

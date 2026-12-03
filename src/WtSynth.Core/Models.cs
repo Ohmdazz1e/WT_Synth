@@ -149,15 +149,41 @@ public sealed record CopyPlanDiagnostics(IReadOnlyDictionary<HardlinkFallbackRea
     }
 }
 
+[JsonConverter(typeof(JsonStringEnumConverter))]
+public enum MissingSkipPolicy
+{
+    /// <summary>Default strict mode: refuse execution if any required file is missing.</summary>
+    Disallow,
+
+    /// <summary>Plan A: allow skipping missing non-core assets (ClientAsset / OptionalDlc / UserInit), but block if Shell or ClientCore files are missing.</summary>
+    AllowNonCoreOnly,
+
+    /// <summary>Allow skipping all missing files (including Shell / ClientCore) after explicit force confirmation.</summary>
+    AllowAll
+}
+
+public sealed record SkippedMissingFileRecord(
+    string RelPath,
+    FileRole Role,
+    string? OptionalGroup,
+    long Size,
+    string Sha256,
+    bool IsCore,
+    string? Reason);
+
 public sealed class SynthesisPlan
 {
     internal bool IsTargetedRepair { get; set; }
+    internal string? OperationOverride { get; set; }
     public CopyPlanDiagnostics? CopyDiagnostics { get; internal set; }
     public string RecipeId { get; set; } = "";
     public string WopVersion { get; set; } = "";
+    public string EngineVersion { get; set; } = "";
     public string TargetDirectory { get; set; } = "";
     public ReuseMode ReuseMode { get; set; } = ReuseMode.SmallerSizeAllMatching;
     public bool IncludeOptionalInfantry { get; set; }
+    public List<string> EnabledOptionalGroups { get; set; } = new();
+    public List<string> AutoSkippedOptionalGroups { get; set; } = new();
     public bool ForceCopyInsteadOfHardlink { get; set; }
     public bool OverwriteExistingUserInit { get; set; }
     public int CompatFallbackToDonorCount { get; set; }
@@ -177,6 +203,12 @@ public sealed class SynthesisPlan
     public int KeepUserInitCount => Items.Count(i => i.Action == PlanAction.KeepExistingUserInit);
     public int MissingCount => Items.Count(i => i.Action == PlanAction.MissingUnresolved);
     public long MissingBytes => Items.Where(i => i.Action == PlanAction.MissingUnresolved).Sum(i => i.Entry.Size);
+    public int CoreMissingCount => Items.Count(i => i.Action == PlanAction.MissingUnresolved
+        && Classification.IsCoreRole(Classification.ResolveEffectiveClassification(i.Entry).Role));
+    public long CoreMissingBytes => Items.Where(i => i.Action == PlanAction.MissingUnresolved
+        && Classification.IsCoreRole(Classification.ResolveEffectiveClassification(i.Entry).Role)).Sum(i => i.Entry.Size);
+    public int NonCoreMissingCount => MissingCount - CoreMissingCount;
+    public long NonCoreMissingBytes => MissingBytes - CoreMissingBytes;
 
     /// <summary>Estimated additional disk bytes required on target drive (hardlinks take 0 extra data bytes).</summary>
     public long EstimatedDiskBytesNeeded => CopyBytes + ExtractBytes;

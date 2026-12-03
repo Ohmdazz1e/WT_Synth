@@ -747,6 +747,29 @@ public partial class MainWindow : Window
         return dirs;
     }
 
+    private static HashSet<string> CollectOptionalGroups(
+        CheckBox? infantry, CheckBox? vulkan, CheckBox? ulq, CheckBox? pacific, CheckBox? redundant)
+    {
+        var extra = new List<string>();
+        if (vulkan?.IsChecked == true) extra.Add(Classification.OptionalGroupVulkan);
+        if (ulq?.IsChecked == true) extra.Add(Classification.OptionalGroupUlq);
+        if (pacific?.IsChecked == true) extra.Add(Classification.OptionalGroupPacific);
+        if (redundant?.IsChecked == true) extra.Add(Classification.OptionalGroupRedundant);
+        return Classification.BuildEnabledOptionalGroups(infantry?.IsChecked == true, extra);
+    }
+
+    private HashSet<string> GetSynthOptionalGroups() =>
+        CollectOptionalGroups(IncludeInfantryCheck, SynthIncludeVulkanCheck, SynthIncludeUlqCheck, SynthIncludePacificCheck, SynthIncludeRedundantCheck);
+
+    private HashSet<string> GetMigrateOptionalGroups() =>
+        CollectOptionalGroups(MigrateIncludeInfantryCheck, MigrateIncludeVulkanCheck, MigrateIncludeUlqCheck, MigrateIncludePacificCheck, MigrateIncludeRedundantCheck);
+
+    private HashSet<string> GetPackOptionalGroups() =>
+        CollectOptionalGroups(PackIncludeInfantryCheck, PackIncludeVulkanCheck, PackIncludeUlqCheck, PackIncludePacificCheck, PackIncludeRedundantCheck);
+
+    private HashSet<string> GetDeltaOptionalGroups() =>
+        CollectOptionalGroups(DeltaIncludeInfantryCheck, DeltaIncludeVulkanCheck, DeltaIncludeUlqCheck, DeltaIncludePacificCheck, DeltaIncludeRedundantCheck);
+
     private void RefreshQuickCompatibilityBanner()
     {
         if (CompatBannerText == null || CompatGradeBadge == null || CompatGradeBadgeText == null)
@@ -775,12 +798,14 @@ public partial class MainWindow : Window
                 ? WtPackReader.Open(packPath, packPwd)
                 : NullObjectProvider.Instance;
 
+            var synthOptGroups = GetSynthOptionalGroups();
             var report = CompatibilityEvaluator.EvaluateQuick(
                 CollectEffectiveCompatClientDirs(),
                 recipe,
                 provider,
                 requestedSynthReuseMode: ReadReuseModeFromCombo(SynthReuseModeCombo),
-                includeOptionalInfantry: IncludeInfantryCheck?.IsChecked == true);
+                includeOptionalInfantry: IncludeInfantryCheck?.IsChecked == true,
+                enabledOptionalGroups: synthOptGroups);
 
             UpdateCompatibilityBanner(report);
         }
@@ -876,6 +901,7 @@ public partial class MainWindow : Window
         string packPwd = GetSynthPackPassword();
         ReuseMode reuseMode = ReadReuseModeFromCombo(SynthReuseModeCombo);
         bool includeInf = IncludeInfantryCheck.IsChecked == true;
+        var synthOptGroups = GetSynthOptionalGroups();
         int maxParallel = ReadParallelism(SynthParallelCombo);
         var clientDirs = CollectEffectiveCompatClientDirs();
 
@@ -904,7 +930,8 @@ public partial class MainWindow : Window
                 recipe,
                 provider,
                 requestedSynthReuseMode: reuseMode,
-                includeOptionalInfantry: includeInf), ct);
+                includeOptionalInfantry: includeInf,
+                enabledOptionalGroups: synthOptGroups), ct);
 
             UpdateCompatibilityBanner(report);
             Log(L.F("gui.mw.compat.log_done", sw.Elapsed.TotalSeconds, report.BannerSummary));
@@ -1231,6 +1258,7 @@ public partial class MainWindow : Window
         }
 
         string packPwd = GetSynthPackPassword();
+        var synthOptGroups = GetSynthOptionalGroups();
         var sw = Stopwatch.StartNew();
         var (ct, progress) = BeginOperation(L.T("gui.mw.op.scan_synth_diff"), sw);
         try
@@ -1247,7 +1275,8 @@ public partial class MainWindow : Window
                 cleanAllLocalExtra: SynthCleanExtraCheck.IsChecked == true,
                 maxParallelism: ReadParallelism(SynthParallelCombo),
                 progress: progress,
-                ct: ct);
+                ct: ct,
+                enabledOptionalGroups: synthOptGroups);
 
             EndOperation(sw);
 
@@ -1302,9 +1331,96 @@ public partial class MainWindow : Window
     }
 
     private async void OnPlanClick(object sender, RoutedEventArgs e) => await RunPlanOrSynthesizeAsync(execute: false);
-    private async void OnSynthesizeClick(object sender, RoutedEventArgs e) => await RunPlanOrSynthesizeAsync(execute: true);
+    private async void OnSynthesizeClick(object sender, RoutedEventArgs e) => await RunPlanOrSynthesizeAsync(execute: true, allowSkipMissingButton: false);
+    private async void OnSynthesizeSkipMissingClick(object sender, RoutedEventArgs e) => await RunPlanOrSynthesizeAsync(execute: true, allowSkipMissingButton: true);
 
-    private async Task RunPlanOrSynthesizeAsync(bool execute, ISet<string>? onlyPaths = null, string? overrideTarget = null, RecipeDocument? overrideRecipe = null)
+    private bool TryResolveMissingSkipPolicy(
+        int missingCount,
+        long missingBytes,
+        int coreMissingCount,
+        long coreMissingBytes,
+        IEnumerable<string> sampleMissing,
+        IEnumerable<string> sampleCoreMissing,
+        bool skipMissingButtonClicked,
+        out MissingSkipPolicy resolvedPolicy)
+    {
+        resolvedPolicy = MissingSkipPolicy.Disallow;
+        if (missingCount <= 0)
+            return true;
+
+        string formatList(IEnumerable<string> items) =>
+            string.Join(Environment.NewLine, items.Take(8).Select(s => "  • " + s));
+
+        if (!skipMissingButtonClicked)
+        {
+            if (coreMissingCount > 0)
+            {
+                _operationResult = L.T("gui.mw.op.res_missing");
+                MessageBox.Show(
+                    L.F("gui.mw.missing.core_blocked_body",
+                        missingCount, Hashing.FormatBytes(missingBytes),
+                        coreMissingCount, Hashing.FormatBytes(coreMissingBytes),
+                        formatList(sampleCoreMissing)),
+                    L.T("gui.mw.missing.core_blocked_title"),
+                    MessageBoxButton.OK,
+                    MessageBoxImage.Error);
+                return false;
+            }
+
+            var nonCoreConfirm = MessageBox.Show(
+                L.F("gui.mw.missing.noncore_prompt_body",
+                    missingCount, Hashing.FormatBytes(missingBytes),
+                    formatList(sampleMissing)),
+                L.T("gui.mw.missing.noncore_prompt_title"),
+                MessageBoxButton.YesNo,
+                MessageBoxImage.Warning,
+                MessageBoxResult.No);
+            if (nonCoreConfirm != MessageBoxResult.Yes)
+            {
+                _operationResult = L.T("gui.mw.op.res_missing");
+                return false;
+            }
+
+            resolvedPolicy = MissingSkipPolicy.AllowNonCoreOnly;
+            return true;
+        }
+
+        if (coreMissingCount > 0)
+        {
+            var forceConfirm = MessageBox.Show(
+                L.F("gui.mw.missing.core_force_body",
+                    missingCount, Hashing.FormatBytes(missingBytes),
+                    coreMissingCount, Hashing.FormatBytes(coreMissingBytes),
+                    formatList(sampleCoreMissing)),
+                L.T("gui.mw.missing.core_force_title"),
+                MessageBoxButton.YesNo,
+                MessageBoxImage.Warning,
+                MessageBoxResult.No);
+            if (forceConfirm != MessageBoxResult.Yes)
+            {
+                _operationResult = L.T("gui.common.cancelled");
+                return false;
+            }
+
+            resolvedPolicy = MissingSkipPolicy.AllowAll;
+            return true;
+        }
+
+        resolvedPolicy = MissingSkipPolicy.AllowNonCoreOnly;
+        return true;
+    }
+
+    private void LogSkippedMissingSummary(IReadOnlyList<SkippedMissingFileRecord> skipped)
+    {
+        if (skipped.Count == 0) return;
+        int coreCount = skipped.Count(s => s.IsCore);
+        long totalBytes = skipped.Sum(s => s.Size);
+        Log(L.F("gui.mw.log.skipped_missing_summary", skipped.Count, Hashing.FormatBytes(totalBytes), coreCount));
+        foreach (var item in skipped.Take(20))
+            Log($"  [skip-missing] {(item.IsCore ? "[CORE] " : "")}{item.RelPath} ({Hashing.FormatBytes(item.Size)})");
+    }
+
+    private async Task RunPlanOrSynthesizeAsync(bool execute, ISet<string>? onlyPaths = null, string? overrideTarget = null, RecipeDocument? overrideRecipe = null, bool allowSkipMissingButton = false)
     {
         string packPath = PackPathBox.Text.Trim();
         string packPwd = GetSynthPackPassword();
@@ -1335,6 +1451,7 @@ public partial class MainWindow : Window
 
         ReuseMode reuseMode = ReadReuseModeFromCombo(SynthReuseModeCombo);
         bool includeInf = IncludeInfantryCheck.IsChecked == true;
+        var synthOptGroups = GetSynthOptionalGroups();
         bool forceCopy = ForceCopyCheck.IsChecked == true;
         bool overwriteCfg = OverwriteConfigCheck.IsChecked == true;
         bool verifySha = SynthVerifyShaCheck?.IsChecked != false;
@@ -1397,7 +1514,8 @@ public partial class MainWindow : Window
                     forceCopy: forceCopy,
                     overwriteUserInit: overwriteCfg,
                     diffSelection: synthDiffSelection,
-                    saveOptions: saveOpts), ct);
+                    saveOptions: saveOpts,
+                    enabledOptionalGroups: synthOptGroups), ct);
 
                 string mModeStr = mPlan.IsInPlace ? L.T("gui.mw.mig.mode_inplace_long") : L.F("gui.mw.mig.mode_side_by_side", mPlan.TargetDirectory);
                 string advNote = (mPlan.KeptLocalOverrideCount > 0 || mPlan.SkippedAddedCount > 0 || mPlan.ExtraFilesToCarryOver.Count > 0)
@@ -1433,10 +1551,14 @@ public partial class MainWindow : Window
                     return;
                 }
 
-                if (mPlan.MissingCount > 0)
+                if (!TryResolveMissingSkipPolicy(
+                    mPlan.MissingCount, mPlan.MissingBytes,
+                    mPlan.CoreMissingCount, mPlan.CoreMissingBytes,
+                    Synthesizer.DescribeMissing(mPlan.FileItems),
+                    Synthesizer.DescribeCoreMissing(mPlan.FileItems),
+                    allowSkipMissingButton,
+                    out var mSkipPolicy))
                 {
-                    _operationResult = L.T("gui.mw.op.res_missing");
-                    MessageBox.Show(L.F("gui.mw.synth.delta_missing_msg", mPlan.MissingCount, Hashing.FormatBytes(mPlan.MissingBytes)), L.T("gui.mw.op.res_missing"), MessageBoxButton.OK, MessageBoxImage.Error);
                     return;
                 }
 
@@ -1463,18 +1585,23 @@ public partial class MainWindow : Window
                     saveTemplateAssembly: Assembly.GetExecutingAssembly(),
                     progress: progress,
                     ct: ct,
-                    createRestorePoint: SynthRestorePointCheck.IsChecked == true);
+                    createRestorePoint: SynthRestorePointCheck.IsChecked == true,
+                    missingSkipPolicy: mSkipPolicy);
 
                 Log(L.F("gui.mw.log.delta_exec_done", mRes.ElapsedSeconds, mRes.TargetWopVersion, mRes.KeptUnchangedCount, mRes.HardlinkedCount, mRes.ExtractedCount, mRes.DeletedCount) +
                     (mRes.CarriedOverExtraCount > 0 ? L.F("gui.mw.log.delta_carried_extra", mRes.CarriedOverExtraCount) : ""));
+                LogSkippedMissingSummary(mRes.SkippedMissingFiles);
 
                 string mSaveNote = FormatSaveInheritanceSummary(mRes.SaveResult);
                 if (!string.IsNullOrEmpty(mSaveNote))
                     Log(mSaveNote.Trim());
+                string mSkippedNote = mRes.SkippedMissingCount > 0
+                    ? L.F("gui.mw.done.skipped_missing_note", mRes.SkippedMissingCount, Hashing.FormatBytes(mRes.SkippedMissingBytes), mRes.SkippedCoreMissingCount)
+                    : "";
 
                 PrepareVerification(mRes.TargetDirectory, deltaReader.GetEmbeddedRecipes().FirstOrDefault());
                 await ShowRecoveryCompletionAsync(mRes.TargetDirectory, mRes.RestorePointId,
-                    L.F("gui.mw.synth.delta_done_body", mRes.ElapsedSeconds, mModeStr, mRes.TargetWopVersion, mRes.TargetDirectory, mRes.ExtractedCount, mRes.DeletedCount, mSaveNote),
+                    L.F("gui.mw.synth.delta_done_body", mRes.ElapsedSeconds, mModeStr, mRes.TargetWopVersion, mRes.TargetDirectory, mRes.ExtractedCount, mRes.DeletedCount, mSaveNote + mSkippedNote),
                     L.T("gui.mw.synth.delta_done_title"));
                 return;
             }
@@ -1509,10 +1636,11 @@ public partial class MainWindow : Window
                 forceCopy: forceCopy,
                 overwriteExistingUserInit: overwriteCfg,
                 onlyPaths: onlyPaths,
-                diffSelection: synthDiffSelection), ct);
+                diffSelection: synthDiffSelection,
+                enabledOptionalGroups: synthOptGroups), ct);
 
             var exactCompat = await Task.Run(() => CompatibilityEvaluator.EvaluateExact(
-                donorPool, recipe, provider, reuseMode, includeInf), ct);
+                donorPool, recipe, provider, reuseMode, includeInf, synthOptGroups), ct);
             UpdateCompatibilityBanner(exactCompat);
 
             string modeName = Classification.GetReuseModeDisplayName(reuseMode);
@@ -1552,10 +1680,14 @@ public partial class MainWindow : Window
                 return;
             }
 
-            if (plan.MissingCount > 0)
+            if (!TryResolveMissingSkipPolicy(
+                plan.MissingCount, plan.MissingBytes,
+                plan.CoreMissingCount, plan.CoreMissingBytes,
+                Synthesizer.DescribeMissing(plan.Items),
+                Synthesizer.DescribeCoreMissing(plan.Items),
+                allowSkipMissingButton,
+                out var synthSkipPolicy))
             {
-                _operationResult = L.T("gui.mw.op.res_missing");
-                MessageBox.Show(L.F("gui.mw.synth.missing_msg", plan.MissingCount, Hashing.FormatBytes(plan.MissingBytes)), L.T("gui.mw.op.res_missing"), MessageBoxButton.OK, MessageBoxImage.Error);
                 return;
             }
 
@@ -1573,17 +1705,22 @@ public partial class MainWindow : Window
                 createRestorePoint: SynthRestorePointCheck.IsChecked == true,
                 saveOptions: synthSaveOptions,
                 saveSource: fallbackWop,
-                saveTemplateAssembly: Assembly.GetExecutingAssembly());
+                saveTemplateAssembly: Assembly.GetExecutingAssembly(),
+                missingSkipPolicy: synthSkipPolicy);
             Log(L.F("gui.mw.log.synth_done", res.ElapsedSeconds, res.HardlinkedCount, res.PreservedHardlinkCount, res.CopiedCount, res.ExtractedCount, res.SkippedOptionalCount));
+            LogSkippedMissingSummary(res.SkippedMissingFiles);
 
             string saveNote = FormatSaveInheritanceSummary(res.SaveResult);
             if (!string.IsNullOrEmpty(saveNote)) Log(saveNote.Trim());
+            string skippedNote = res.SkippedMissingCount > 0
+                ? L.F("gui.mw.done.skipped_missing_note", res.SkippedMissingCount, Hashing.FormatBytes(res.SkippedMissingBytes), res.SkippedCoreMissingCount)
+                : "";
 
             PrepareVerification(res.TargetDirectory, recipe);
             await ShowRecoveryCompletionAsync(res.TargetDirectory, res.RestorePointId,
                 L.F("gui.mw.synth.done_body",
                     onlyPaths != null ? L.T("gui.mw.synth.action_repair") : L.T("gui.mw.synth.action_synth_short"),
-                    res.ElapsedSeconds, res.WopVersion, modeName, res.TargetDirectory, res.HardlinkedCount, res.ExtractedCount, saveNote),
+                    res.ElapsedSeconds, res.WopVersion, modeName, res.TargetDirectory, res.HardlinkedCount, res.ExtractedCount, saveNote + skippedNote),
                 L.T("gui.mw.msg.success_title"));
         }
         catch (OperationCanceledException)
@@ -1748,6 +1885,7 @@ public partial class MainWindow : Window
 
         ReuseMode reuseMode = ReadReuseModeFromCombo(PackReuseModeCombo);
         bool includeInfantry = PackIncludeInfantryCheck.IsChecked == true;
+        var packOptGroups = GetPackOptionalGroups();
         bool includePersonalSaves = PackIncludePersonalSavesCheck.IsChecked == true;
         bool ignoreCache = PackIgnoreCacheCheck.IsChecked == true;
         int maxParallel = ReadParallelism(PackParallelCombo);
@@ -1782,7 +1920,8 @@ public partial class MainWindow : Window
                 maxParallelism: maxParallel,
                 progress: progress,
                 ct: ct,
-                referenceManifestPaths: manifestPaths);
+                referenceManifestPaths: manifestPaths,
+                enabledOptionalGroups: packOptGroups);
 
             _packCachedSources = scan.CachedOnlineSources;
             EndOperation(sw);
@@ -1866,6 +2005,7 @@ public partial class MainWindow : Window
         ReuseMode reuseMode = ReadReuseModeFromCombo(PackReuseModeCombo);
         CompressionLevel level = ReadCompressionLevel(PackLevelCombo);
         bool includeInfantry = PackIncludeInfantryCheck.IsChecked == true;
+        var packOptGroups = GetPackOptionalGroups();
         bool exportRecipe = PackExportRecipeCheck.IsChecked == true;
         bool includePersonalSaves = PackIncludePersonalSavesCheck.IsChecked == true;
         bool ignoreCache = PackIgnoreCacheCheck.IsChecked == true;
@@ -1999,7 +2139,8 @@ public partial class MainWindow : Window
                 progress: progress,
                 ct: ct,
                 referenceManifestPaths: manifestPaths,
-                maxParallelism: maxParallel);
+                maxParallelism: maxParallel,
+                enabledOptionalGroups: packOptGroups);
 
             Log(L.F("gui.mw.log.pack_reusable", res.SkippedByDonorCount, Hashing.FormatBytes(res.SkippedByDonorBytes)));
 
@@ -2202,6 +2343,7 @@ public partial class MainWindow : Window
         }
 
         bool includeInf = DeltaIncludeInfantryCheck.IsChecked == true;
+        var deltaOptGroups = GetDeltaOptionalGroups();
         bool includePersonalSaves = DeltaIncludePersonalSavesCheck.IsChecked == true;
         bool keepDeleted = DeltaKeepDeletedCheck.IsChecked == true;
         string srcRec = DeltaFromRecipeBox.Text.Trim();
@@ -2233,7 +2375,8 @@ public partial class MainWindow : Window
                 keepAllDeleted: keepDeleted,
                 maxParallelism: maxParallel,
                 progress: progress,
-                ct: ct);
+                ct: ct,
+                enabledOptionalGroups: deltaOptGroups);
 
             _deltaCachedSrcRecipe = scan.CachedDeltaSourceRecipe;
             _deltaCachedDstRecipe = scan.CachedDeltaTargetRecipe;
@@ -2318,6 +2461,7 @@ public partial class MainWindow : Window
         string desc = DeltaDescBox.Text.Trim();
         string deltaPassword = GetDeltaCreatePassword();
         bool includeInf = DeltaIncludeInfantryCheck.IsChecked == true;
+        var deltaOptGroups = GetDeltaOptionalGroups();
         bool exportRecipe = DeltaExportRecipeCheck.IsChecked == true;
         bool includePersonalSaves = DeltaIncludePersonalSavesCheck.IsChecked == true;
         string srcRec = DeltaFromRecipeBox.Text.Trim();
@@ -2382,7 +2526,8 @@ public partial class MainWindow : Window
                 preloadedTargetRecipe: preDst,
                 maxParallelism: maxParallel,
                 progress: progress,
-                ct: ct);
+                ct: ct,
+                enabledOptionalGroups: deltaOptGroups);
 
             if (exportRecipe)
             {
@@ -2603,6 +2748,7 @@ public partial class MainWindow : Window
         }
 
         string patchPwd = GetMigratePatchPassword();
+        var migrateOptGroups = GetMigrateOptionalGroups();
         var sw = Stopwatch.StartNew();
         var (ct, progress) = BeginOperation(L.T("gui.mw.op.scan_mig_diff"), sw);
 
@@ -2620,7 +2766,8 @@ public partial class MainWindow : Window
                 cleanAllLocalExtra: MigrateCleanExtraCheck.IsChecked == true,
                 maxParallelism: ReadParallelism(MigrateParallelCombo),
                 progress: progress,
-                ct: ct);
+                ct: ct,
+                enabledOptionalGroups: migrateOptGroups);
 
             EndOperation(sw);
 
@@ -2675,9 +2822,10 @@ public partial class MainWindow : Window
     }
 
     private async void OnMigratePlanClick(object sender, RoutedEventArgs e) => await RunMigrationAsync(execute: false);
-    private async void OnMigrateApplyClick(object sender, RoutedEventArgs e) => await RunMigrationAsync(execute: true);
+    private async void OnMigrateApplyClick(object sender, RoutedEventArgs e) => await RunMigrationAsync(execute: true, allowSkipMissingButton: false);
+    private async void OnMigrateSkipMissingClick(object sender, RoutedEventArgs e) => await RunMigrationAsync(execute: true, allowSkipMissingButton: true);
 
-    private async Task RunMigrationAsync(bool execute)
+    private async Task RunMigrationAsync(bool execute, bool allowSkipMissingButton = false)
     {
         string currentWop = MigrateCurrentWopBox.Text.Trim();
         string patchPath = MigratePatchBox.Text.Trim();
@@ -2716,6 +2864,7 @@ public partial class MainWindow : Window
 
         bool useOnlineFallback = MigrateUseOnlineFallbackCheck.IsChecked == true;
         bool includeInf = MigrateIncludeInfantryCheck.IsChecked == true;
+        var migrateOptGroups = GetMigrateOptionalGroups();
         bool forceCopy = MigrateForceCopyCheck?.IsChecked == true;
         bool overwriteCfg = MigrateOverwriteConfigCheck?.IsChecked == true;
         bool verifySha = MigrateVerifyShaCheck?.IsChecked != false;
@@ -2751,7 +2900,8 @@ public partial class MainWindow : Window
                 forceCopy: forceCopy,
                 overwriteUserInit: overwriteCfg,
                 diffSelection: diffSelection,
-                saveOptions: saveOptions), ct);
+                saveOptions: saveOptions,
+                enabledOptionalGroups: migrateOptGroups), ct);
 
             string modeStr = plan.IsInPlace ? L.T("gui.mw.mig.mode_inplace") : L.F("gui.mw.mig.mode_new_dir", plan.TargetDirectory);
             string advNote = (plan.KeptLocalOverrideCount > 0 || plan.SkippedAddedCount > 0 || plan.ExtraFilesToCarryOver.Count > 0 || plan.ExtraDeleteCount > 0)
@@ -2786,10 +2936,14 @@ public partial class MainWindow : Window
                 return;
             }
 
-            if (plan.MissingCount > 0)
+            if (!TryResolveMissingSkipPolicy(
+                plan.MissingCount, plan.MissingBytes,
+                plan.CoreMissingCount, plan.CoreMissingBytes,
+                Synthesizer.DescribeMissing(plan.FileItems),
+                Synthesizer.DescribeCoreMissing(plan.FileItems),
+                allowSkipMissingButton,
+                out var migSkipPolicy))
             {
-                _operationResult = L.T("gui.mw.op.res_missing");
-                MessageBox.Show(L.F("gui.mw.mig.missing_msg", plan.MissingCount, Hashing.FormatBytes(plan.MissingBytes)), L.T("gui.mw.mig.missing_title"), MessageBoxButton.OK, MessageBoxImage.Error);
                 return;
             }
 
@@ -2816,20 +2970,25 @@ public partial class MainWindow : Window
                 saveTemplateAssembly: Assembly.GetExecutingAssembly(),
                 progress: progress,
                 ct: ct,
-                createRestorePoint: MigrateRestorePointCheck.IsChecked == true);
+                createRestorePoint: MigrateRestorePointCheck.IsChecked == true,
+                missingSkipPolicy: migSkipPolicy);
 
             Log(L.F("gui.mw.log.mig_done", res.ElapsedSeconds, res.TargetWopVersion, res.ExtractedCount, res.HardlinkedCount, res.DeletedCount) +
                 (res.CarriedOverExtraCount > 0 ? L.F("gui.mw.log.mig_carried", res.CarriedOverExtraCount) : ""));
+            LogSkippedMissingSummary(res.SkippedMissingFiles);
 
             string saveSummary = FormatSaveInheritanceSummary(res.SaveResult);
             if (!string.IsNullOrEmpty(saveSummary))
                 Log(saveSummary.Trim());
+            string skippedNote = res.SkippedMissingCount > 0
+                ? L.F("gui.mw.done.skipped_missing_note", res.SkippedMissingCount, Hashing.FormatBytes(res.SkippedMissingBytes), res.SkippedCoreMissingCount)
+                : "";
 
             PrepareVerification(res.TargetDirectory, deltaPack.GetEmbeddedRecipes().FirstOrDefault());
 
             string carriedNote = res.CarriedOverExtraCount > 0 ? L.F("gui.mw.mig.done_carried", res.CarriedOverExtraCount) : "";
             await ShowRecoveryCompletionAsync(res.TargetDirectory, res.RestorePointId,
-                L.F("gui.mw.mig.done_body", res.ElapsedSeconds, res.TargetDirectory, res.TargetWopVersion, res.ExtractedCount, res.DeletedCount, carriedNote, saveSummary),
+                L.F("gui.mw.mig.done_body", res.ElapsedSeconds, res.TargetDirectory, res.TargetWopVersion, res.ExtractedCount, res.DeletedCount, carriedNote, saveSummary + skippedNote),
                 L.T("gui.mw.mig.done_title"));
         }
         catch (OperationCanceledException)

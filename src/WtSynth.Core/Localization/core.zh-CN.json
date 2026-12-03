@@ -398,6 +398,14 @@
     "core.err.seek_out_of_bounds": "尝试定位到逻辑 .wtpack 范围之外 ({0} / {1})。",
     "core.err.offset_outside_segments": "逻辑偏移 {0} 超出可用分卷范围。",
     "core.err.output_same_as_input": "输出路径不能与输入源包相同，请选择不同的文件名或目录。",
-    "core.err.fs_single_file_limit": "目标磁盘文件系统 ({0}) 单文件上限为 {1}，无法写入 {2} 的单文件 .wtpack。请改用分卷模式（例如 3800 MB）或更换 NTFS / exFAT 分区。"
+    "core.err.fs_single_file_limit": "目标磁盘文件系统 ({0}) 单文件上限为 {1}，无法写入 {2} 的单文件 .wtpack。请改用分卷模式（例如 3800 MB）或更换 NTFS / exFAT 分区。",
+
+    "core.opt.group.infantry": "步兵包",
+    "core.opt.group.redundant": "冗余/跨架构/开发残留",
+    "core.opt.group.vulkan": "Vulkan 着色器",
+    "core.opt.group.ulq": "超低画质着色器",
+    "core.opt.group.hc_pacific": "太平洋战役包",
+    "core.opt.group.other": "可选组件",
+    "core.err.cannot_skip_core_missing": "缺少 {0} 个核心必需文件（{1}），按安全策略禁止自动跳过：{2}。若确需强行继续，请显式使用强制跳过核心缺失选项。"
   }
 }

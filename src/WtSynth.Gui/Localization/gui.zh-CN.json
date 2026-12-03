@@ -991,6 +991,27 @@
     "gui.mw.phase.convert_pack": "转换补丁包",
     "gui.mw.phase.default": "处理中",
     "gui.mw.elapsed_sec": "{0:F1} 秒",
-    "gui.mw.log.task_ended": "{0}（{1}）"
+    "gui.mw.log.task_ended": "{0}（{1}）",
+    "gui.adv.opt_groups_label": "默认排除项（可选纳入）：",
+    "gui.adv.opt.vulkan": "Vulkan 着色器",
+    "gui.adv.opt.ulq": "超低画质着色器 (ULQ)",
+    "gui.adv.opt.pacific": "太平洋战役包 (hc_pacific)",
+    "gui.adv.opt.redundant": "冗余项 (ARM64/启动器/反作弊/测试)",
+    "gui.adv.opt.tooltip_vulkan": "client/compiledShaders/*SpirV*（仅切换 Vulkan 渲染器时需要，默认排除）",
+    "gui.adv.opt.tooltip_ulq": "client/compiledShaders/*compatibility*（仅开启老显卡超低画质兼容模式时需要，默认排除）",
+    "gui.adv.opt.tooltip_pacific": "client/content/hc_pacific/* 及索引（太平洋历史战役过场包，不影响常规空/海战地图，默认排除）",
+    "gui.adv.opt.tooltip_redundant": "ARM64EC 着色器 DLL、官方联机启动器/下载器、BattlEye/崩溃上报残留及开发测试脚本（默认排除）",
+    "gui.synth.btn.skip_missing": "跳过缺失合成",
+    "gui.synth.btn.tooltip_skip_missing": "当素材或补丁包缺少部分文件时跳过缺失项继续合成（核心文件缺失仍会弹窗强警告确认），并在 wtsynth_state.json 记录完整缺失清单与管理器版本。",
+    "gui.migrate.btn.skip_missing": "跳过缺失迁移",
+    "gui.migrate.btn.tooltip_skip_missing": "当版本迁移缺少部分文件时跳过缺失项继续迁移（核心文件缺失仍会弹窗强警告确认），并在 wtsynth_state.json 记录完整缺失清单与管理器版本。",
+    "gui.mw.missing.noncore_prompt_title": "发现非核心缺失文件 — 是否跳过继续？",
+    "gui.mw.missing.noncore_prompt_body": "共缺少 {0} 个非核心资产文件（{1}），未发现核心必需文件缺失。\n\n缺失示例：\n{2}\n\n是否按安全策略跳过这些缺失文件并继续执行？\n（完整缺失文件清单与管理器版本将记录在目标目录的 wtsynth_state.json 中，日后可随时通过校验/修复补齐）",
+    "gui.mw.missing.core_blocked_title": "缺少核心文件（已拦截）",
+    "gui.mw.missing.core_blocked_body": "共缺少 {0} 个文件（{1}），其中包含 {2} 个核心必需文件（{3}，如程序/引擎核心/离线后端），缺失后大概率无法启动或崩溃。\n\n核心缺失示例：\n{4}\n\n常规按钮已按安全策略拦截。若确需强行跳过全部缺失文件继续，请点击旁边的「跳过缺失」按钮并确认风险。",
+    "gui.mw.missing.core_force_title": "高风险警告：包含核心缺失文件！",
+    "gui.mw.missing.core_force_body": "⚠️ 高风险操作确认！\n\n本次共缺少 {0} 个文件（{1}），其中包含 {2} 个核心必需文件（{3}）：\n{4}\n\n强行跳过核心文件后，生成的 WOP 目录可能无法启动或运行崩溃！\n所有跳过的缺失文件与管理器版本信息都将写入 wtsynth_state.json。\n\n确定仍要强行跳过全部缺失文件并继续吗？",
+    "gui.mw.log.skipped_missing_summary": "[警告] 已跳过 {0} 个缺失文件（{1}，其中核心文件 {2} 个），完整明细与管理器版本已写入 wtsynth_state.json。",
+    "gui.mw.done.skipped_missing_note": "\n\n⚠️ 已跳过缺失文件：{0} 个（{1}，含核心 {2} 个），完整清单与管理器版本已记录在 wtsynth_state.json。"
   }
 }

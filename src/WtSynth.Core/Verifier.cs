@@ -31,16 +31,17 @@ public static class Verifier
             (idx, _) =>
             {
                 var entry = recipe.Files[idx];
+                var (effectiveRole, effectiveGroup) = Classification.ResolveEffectiveClassification(entry);
                 string fullPath = Path.Combine(root, entry.RelPath.Replace('/', Path.DirectorySeparatorChar));
 
                 // User-mutable files are allowed to differ unless strict mode requested
-                if (!strictUserInit && entry.Role == FileRole.UserInit)
+                if (!strictUserInit && effectiveRole == FileRole.UserInit)
                 {
                     items[idx] = new VerifyItem
                     {
                         RelPath = entry.RelPath,
-                        Role = entry.Role,
-                        OptionalGroup = entry.OptionalGroup,
+                        Role = effectiveRole,
+                        OptionalGroup = effectiveGroup,
                         Status = VerifyStatus.UserDataSkipped,
                         ExpectedSize = entry.Size,
                         ActualSize = File.Exists(fullPath) ? new FileInfo(fullPath).Length : null,
@@ -52,9 +53,9 @@ public static class Verifier
                     items[idx] = new VerifyItem
                     {
                         RelPath = entry.RelPath,
-                        Role = entry.Role,
-                        OptionalGroup = entry.OptionalGroup,
-                        Status = entry.Role == FileRole.OptionalDlc ? VerifyStatus.OptionalMissing : VerifyStatus.Missing,
+                        Role = effectiveRole,
+                        OptionalGroup = effectiveGroup,
+                        Status = effectiveRole == FileRole.OptionalDlc ? VerifyStatus.OptionalMissing : VerifyStatus.Missing,
                         ExpectedSize = entry.Size,
                         ActualSize = null,
                         ExpectedSha256 = entry.Sha256
@@ -68,8 +69,8 @@ public static class Verifier
                         items[idx] = new VerifyItem
                         {
                             RelPath = entry.RelPath,
-                            Role = entry.Role,
-                            OptionalGroup = entry.OptionalGroup,
+                            Role = effectiveRole,
+                            OptionalGroup = effectiveGroup,
                             Status = VerifyStatus.SizeMismatch,
                             ExpectedSize = entry.Size,
                             ActualSize = actualSize,
@@ -88,8 +89,8 @@ public static class Verifier
                         items[idx] = new VerifyItem
                         {
                             RelPath = entry.RelPath,
-                            Role = entry.Role,
-                            OptionalGroup = entry.OptionalGroup,
+                            Role = effectiveRole,
+                            OptionalGroup = effectiveGroup,
                             Status = ok ? VerifyStatus.Pass : VerifyStatus.HashMismatch,
                             ExpectedSize = entry.Size,
                             ActualSize = actualSize,

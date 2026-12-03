@@ -991,6 +991,27 @@
     "gui.mw.phase.convert_pack": "Converting package",
     "gui.mw.phase.default": "Working",
     "gui.mw.elapsed_sec": "{0:F1} s",
-    "gui.mw.log.task_ended": "{0} ({1})"
+    "gui.mw.log.task_ended": "{0} ({1})",
+    "gui.adv.opt_groups_label": "Default-Excluded (Optional):",
+    "gui.adv.opt.vulkan": "Vulkan Shaders",
+    "gui.adv.opt.ulq": "ULQ Shaders",
+    "gui.adv.opt.pacific": "Pacific Campaign (hc_pacific)",
+    "gui.adv.opt.redundant": "Redundant (ARM64/Launcher/BE/Tests)",
+    "gui.adv.opt.tooltip_vulkan": "client/compiledShaders/*SpirV* (only needed for Vulkan renderer; excluded by default)",
+    "gui.adv.opt.tooltip_ulq": "client/compiledShaders/*compatibility* (only needed for Old Videocard Support / ULQ; excluded by default)",
+    "gui.adv.opt.tooltip_pacific": "client/content/hc_pacific/* & index files (historical campaign videos; keeps normal air/naval maps; excluded by default)",
+    "gui.adv.opt.tooltip_redundant": "ARM64EC shader DLLs, official online launcher/downloader, BattlEye/crash-reporter leftovers, and dev test scripts (excluded by default)",
+    "gui.synth.btn.skip_missing": "Synthesize (Skip Missing)",
+    "gui.synth.btn.tooltip_skip_missing": "Continue synthesis by skipping missing files (core missing files still require explicit high-risk confirmation), recording the full missing list and manager version in wtsynth_state.json.",
+    "gui.migrate.btn.skip_missing": "Migrate (Skip Missing)",
+    "gui.migrate.btn.tooltip_skip_missing": "Continue migration by skipping missing files (core missing files still require explicit high-risk confirmation), recording the full missing list and manager version in wtsynth_state.json.",
+    "gui.mw.missing.noncore_prompt_title": "Non-Core Files Missing — Skip and Continue?",
+    "gui.mw.missing.noncore_prompt_body": "{0} non-core asset file(s) ({1}) are missing, with no core files missing.\n\nMissing samples:\n{2}\n\nSkip these missing files and continue under the safe policy?\n(The full missing list and manager version will be recorded in wtsynth_state.json for later repair.)",
+    "gui.mw.missing.core_blocked_title": "Core Files Missing (Blocked)",
+    "gui.mw.missing.core_blocked_body": "{0} file(s) ({1}) are missing, including {2} core required file(s) ({3}, such as game/engine core or offline backend). The installation will likely fail to launch.\n\nCore missing samples:\n{4}\n\nBlocked by the standard button under the safe policy. To force-skip anyway, click the \"Skip Missing\" button and confirm the warning.",
+    "gui.mw.missing.core_force_title": "High-Risk Warning: Core Files Missing!",
+    "gui.mw.missing.core_force_body": "⚠️ High-risk confirmation!\n\n{0} file(s) ({1}) are missing, including {2} core required file(s) ({3}):\n{4}\n\nForce-skipping core files may prevent the WOP installation from launching or cause crashes.\nAll skipped files and manager metadata will be recorded in wtsynth_state.json.\n\nForce-skip all missing files and continue anyway?",
+    "gui.mw.log.skipped_missing_summary": "[Warning] Skipped {0} missing file(s) ({1}, core: {2}); full details and manager version saved to wtsynth_state.json.",
+    "gui.mw.done.skipped_missing_note": "\n\n⚠️ Skipped missing files: {0} ({1}, core: {2}). Full list and manager version recorded in wtsynth_state.json."
   }
 }

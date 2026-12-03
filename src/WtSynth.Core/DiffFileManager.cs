@@ -34,6 +34,7 @@ public sealed class DiffFileEntry
     public string RelPath { get; set; } = "";
     public DiffFileCategory Category { get; set; }
     public FileRole Role { get; set; }
+    public string? OptionalGroup { get; set; }
     public long Size { get; set; }
     public long? SecondarySize { get; set; }
     public string? Sha256 { get; set; }
@@ -311,8 +312,10 @@ public static class DiffFileManager
         int maxParallelism = 0,
         IProgress<ProgressUpdate>? progress = null,
         CancellationToken ct = default,
-        IReadOnlyList<string>? referenceManifestPaths = null)
+        IReadOnlyList<string>? referenceManifestPaths = null,
+        IEnumerable<string>? enabledOptionalGroups = null)
     {
+        var enabledGroups = Classification.BuildEnabledOptionalGroups(includeOptionalInfantry, enabledOptionalGroups);
         var referenceManifests = await PackReferenceManifest.LoadAllAsync(referenceManifestPaths, reuseMode, ct);
         var wopSources = new List<(RecipeDocument Recipe, string GoldenDir)>();
         for (int i = 0; i < wopDirs.Count; i++)
@@ -364,8 +367,8 @@ public static class DiffFileManager
             {
                 ct.ThrowIfCancellationRequested();
 
-                bool isInfantry = entry.Role == FileRole.OptionalDlc
-                    && string.Equals(entry.OptionalGroup, Classification.OptionalGroupInfantry, StringComparison.OrdinalIgnoreCase);
+                var (effectiveRole, effectiveGroup) = Classification.ResolveEffectiveClassification(entry);
+                bool isOptional = effectiveRole == FileRole.OptionalDlc;
 
                 bool allPoolsHaveExact = referenceCount > 0 && referenceManifests.All(manifest => manifest.Matches(entry));
                 bool anyPoolHasPath = referenceManifests.Any(manifest => manifest.HasRelPath(entry.RelPath));
@@ -382,7 +385,7 @@ public static class DiffFileManager
 
                 bool eligibleForOnlineReuse = Classification.IsEligibleForOnlineReuse(entry, reuseMode);
 
-                if (!isInfantry && eligibleForOnlineReuse && allPoolsHaveExact)
+                if (!isOptional && eligibleForOnlineReuse && allPoolsHaveExact)
                 {
                     matchedCount++;
                     matchedBytes += entry.Size;
@@ -396,11 +399,13 @@ public static class DiffFileManager
                 string notes;
                 bool defaultKeep;
 
-                if (isInfantry)
+                if (isOptional)
                 {
                     cat = DiffFileCategory.OptionalDlc;
-                    defaultKeep = includeOptionalInfantry;
-                    notes = allPoolsHaveExact ? L.T("core.diff.note.opt_in_ref") : L.T("core.diff.note.opt_wop_diff");
+                    defaultKeep = !string.IsNullOrEmpty(effectiveGroup) && enabledGroups.Contains(effectiveGroup);
+                    string groupLabel = Classification.GetOptionalGroupDisplayName(effectiveGroup);
+                    string optNote = allPoolsHaveExact ? L.T("core.diff.note.opt_in_ref") : L.T("core.diff.note.opt_wop_diff");
+                    notes = $"[{groupLabel}] {optNote}";
                 }
                 else if (allPoolsHaveExact && !eligibleForOnlineReuse)
                 {
@@ -430,7 +435,7 @@ public static class DiffFileManager
                     keep = false;
                 if (previousSelection != null && previousSelection.HasExplicitFileChoices)
                 {
-                    if (isInfantry)
+                    if (isOptional)
                         keep = previousSelection.ForceIncludeOptionalRelPaths.Contains(entry.RelPath);
                     else if (previousSelection.ExcludedRelPaths.Contains(entry.RelPath))
                         keep = false;
@@ -440,7 +445,8 @@ public static class DiffFileManager
                 {
                     RelPath = entry.RelPath,
                     Category = cat,
-                    Role = entry.Role,
+                    Role = effectiveRole,
+                    OptionalGroup = effectiveGroup,
                     Size = entry.Size,
                     Sha256 = entry.Sha256,
                     LocalFullPath = Path.Combine(goldenRoot, entry.RelPath.Replace('/', Path.DirectorySeparatorChar)),
@@ -486,8 +492,10 @@ public static class DiffFileManager
         bool keepAllDeleted = false,
         int maxParallelism = 0,
         IProgress<ProgressUpdate>? progress = null,
-        CancellationToken ct = default)
+        CancellationToken ct = default,
+        IEnumerable<string>? enabledOptionalGroups = null)
     {
+        var enabledGroups = Classification.BuildEnabledOptionalGroups(includeOptionalInfantry, enabledOptionalGroups);
         WopDeltaEngine.EnsureDeltaTargetHasPayload(targetInputPath);
         RecipeDocument srcRecipe = RecipeSerializer.IsStandaloneRecipePath(sourceInputPath) && !Directory.Exists(sourceInputPath)
             ? await Task.Run(() => RecipeSerializer.LoadComparisonManifest(sourceInputPath), ct)
@@ -517,32 +525,37 @@ public static class DiffFileManager
                 continue;
             }
 
-            bool isInfantry = dstFile.Role == FileRole.OptionalDlc;
-            DiffFileCategory cat = isInfantry
+            var (effectiveRole, effectiveGroup) = Classification.ResolveEffectiveClassification(dstFile);
+            bool isOptional = effectiveRole == FileRole.OptionalDlc;
+            DiffFileCategory cat = isOptional
                 ? DiffFileCategory.OptionalDlc
                 : (existedInSource ? DiffFileCategory.Modified : DiffFileCategory.Added);
 
-            bool defaultKeep = !isInfantry || includeOptionalInfantry;
+            bool defaultKeep = !isOptional || (!string.IsNullOrEmpty(effectiveGroup) && enabledGroups.Contains(effectiveGroup));
             bool keep = defaultKeep;
             if (patterns.Count > 0 && MatchesAnyPattern(dstFile.RelPath, patterns))
                 keep = false;
             if (previousSelection != null && previousSelection.HasExplicitFileChoices)
             {
-                if (isInfantry)
+                if (isOptional)
                     keep = previousSelection.ForceIncludeOptionalRelPaths.Contains(dstFile.RelPath);
                 else if (previousSelection.ExcludedRelPaths.Contains(dstFile.RelPath))
                     keep = false;
             }
 
-            string notes = existedInSource && srcFile != null
+            string baseNotes = existedInSource && srcFile != null
                 ? L.F("core.diff.note.delta_changed", Hashing.FormatBytes(srcFile.Size), Hashing.FormatBytes(dstFile.Size))
                 : L.T("core.diff.note.delta_added");
+            string notes = isOptional
+                ? $"[{Classification.GetOptionalGroupDisplayName(effectiveGroup)}] {baseNotes}"
+                : baseNotes;
 
             items.Add(new DiffFileEntry
             {
                 RelPath = dstFile.RelPath,
                 Category = cat,
-                Role = dstFile.Role,
+                Role = effectiveRole,
+                OptionalGroup = effectiveGroup,
                 Size = dstFile.Size,
                 SecondarySize = srcFile?.Size,
                 Sha256 = dstFile.Sha256,
@@ -613,8 +626,10 @@ public static class DiffFileManager
         bool cleanAllLocalExtra = false,
         int maxParallelism = 0,
         IProgress<ProgressUpdate>? progress = null,
-        CancellationToken ct = default)
+        CancellationToken ct = default,
+        IEnumerable<string>? enabledOptionalGroups = null)
     {
+        var enabledGroups = Classification.BuildEnabledOptionalGroups(includeOptionalInfantry, enabledOptionalGroups);
         string wopRoot = Path.GetFullPath(currentWopDir).TrimEnd(Path.DirectorySeparatorChar);
         if (!Directory.Exists(wopRoot))
             throw new DirectoryNotFoundException(L.F("core.err.wop_dir_not_found", wopRoot));
@@ -658,6 +673,7 @@ public static class DiffFileManager
             (idx, _) =>
             {
                 var entry = targetRecipe.Files[idx];
+                var (effectiveRole, effectiveGroup) = Classification.ResolveEffectiveClassification(entry);
                 string fullLocal = Path.Combine(wopRoot, entry.RelPath.Replace('/', Path.DirectorySeparatorChar));
                 bool existsLocal = File.Exists(fullLocal);
 
@@ -674,7 +690,7 @@ public static class DiffFileManager
                     }
                     else
                     {
-                        bool defaultKeep = entry.Role == FileRole.UserInit; // UserInit defaults to keeping local
+                        bool defaultKeep = effectiveRole == FileRole.UserInit; // UserInit defaults to keeping local
                         bool keep = defaultKeep;
                         if (keepPatterns.Count > 0 && MatchesAnyPattern(entry.RelPath, keepPatterns))
                             keep = true;
@@ -685,14 +701,15 @@ public static class DiffFileManager
                         {
                             RelPath = entry.RelPath,
                             Category = DiffFileCategory.Modified,
-                            Role = entry.Role,
+                            Role = effectiveRole,
+                            OptionalGroup = effectiveGroup,
                             Size = entry.Size,
                             SecondarySize = fi.Length,
                             Sha256 = entry.Sha256,
                             LocalFullPath = fullLocal,
                             Keep = keep,
                             DefaultKeep = defaultKeep,
-                            Notes = entry.Role == FileRole.UserInit
+                            Notes = effectiveRole == FileRole.UserInit
                                 ? L.F("core.diff.note.mig_user_cfg", Hashing.FormatBytes(fi.Length))
                                 : L.F("core.diff.note.mig_modified", Hashing.FormatBytes(fi.Length), Hashing.FormatBytes(entry.Size))
                         };
@@ -700,12 +717,12 @@ public static class DiffFileManager
                 }
                 else
                 {
-                    bool isInfantry = entry.Role == FileRole.OptionalDlc;
-                    bool defaultKeep = !isInfantry || includeOptionalInfantry;
+                    bool isOptional = effectiveRole == FileRole.OptionalDlc;
+                    bool defaultKeep = !isOptional || (!string.IsNullOrEmpty(effectiveGroup) && enabledGroups.Contains(effectiveGroup));
                     bool keep = defaultKeep;
                     if (previousSelection != null && previousSelection.HasExplicitFileChoices)
                     {
-                        if (isInfantry)
+                        if (isOptional)
                             keep = previousSelection.ForceIncludeOptionalRelPaths.Contains(entry.RelPath);
                         else if (previousSelection.ExcludedRelPaths.Contains(entry.RelPath))
                             keep = false;
@@ -714,13 +731,16 @@ public static class DiffFileManager
                     recipeDiffs[idx] = new DiffFileEntry
                     {
                         RelPath = entry.RelPath,
-                        Category = isInfantry ? DiffFileCategory.OptionalDlc : DiffFileCategory.Added,
-                        Role = entry.Role,
+                        Category = isOptional ? DiffFileCategory.OptionalDlc : DiffFileCategory.Added,
+                        Role = effectiveRole,
+                        OptionalGroup = effectiveGroup,
                         Size = entry.Size,
                         Sha256 = entry.Sha256,
                         Keep = keep,
                         DefaultKeep = defaultKeep,
-                        Notes = isInfantry ? L.T("core.diff.note.mig_opt_added") : L.T("core.diff.note.mig_added")
+                        Notes = isOptional
+                            ? $"[{Classification.GetOptionalGroupDisplayName(effectiveGroup)}] {L.T("core.diff.note.mig_opt_added")}"
+                            : L.T("core.diff.note.mig_added")
                     };
                 }
 

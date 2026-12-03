@@ -398,6 +398,14 @@
     "core.err.seek_out_of_bounds": "Attempted to seek outside logical .wtpack bounds ({0} / {1}).",
     "core.err.offset_outside_segments": "Logical offset {0} falls outside available volume segments.",
     "core.err.output_same_as_input": "Output path cannot be the same as the input package. Choose a different file name or folder.",
-    "core.err.fs_single_file_limit": "Target file system ({0}) has a single-file limit of {1}, so a single {2} .wtpack cannot be written. Use split-volume mode (e.g. 3800 MB) or an NTFS / exFAT partition."
+    "core.err.fs_single_file_limit": "Target file system ({0}) has a single-file limit of {1}, so a single {2} .wtpack cannot be written. Use split-volume mode (e.g. 3800 MB) or an NTFS / exFAT partition.",
+
+    "core.opt.group.infantry": "Infantry Pack",
+    "core.opt.group.redundant": "Redundant / ARM64 / Dev Leftovers",
+    "core.opt.group.vulkan": "Vulkan Shaders",
+    "core.opt.group.ulq": "ULQ Compatibility Shaders",
+    "core.opt.group.hc_pacific": "Pacific Campaign Pack",
+    "core.opt.group.other": "Optional Component",
+    "core.err.cannot_skip_core_missing": "{0} core required file(s) ({1}) are missing and cannot be skipped under the safe policy: {2}. Explicitly force-skip core missing files if you intend to continue anyway."
   }
 }

@@ -250,6 +250,28 @@ internal static partial class Program
         _ => ReuseMode.SmallerSizeAllMatching
     };
 
+    private static MissingSkipPolicy ParseMissingSkipPolicy(Dictionary<string, List<string>> map)
+    {
+        if (HasFlag(map, "force-skip-missing")) return MissingSkipPolicy.AllowAll;
+        if (HasFlag(map, "skip-missing")) return MissingSkipPolicy.AllowNonCoreOnly;
+        return MissingSkipPolicy.Disallow;
+    }
+
+    private static HashSet<string> ParseOptionalGroups(Dictionary<string, List<string>> map)
+    {
+        var list = new List<string>();
+        if (HasFlag(map, "include-vulkan")) list.Add(Classification.OptionalGroupVulkan);
+        if (HasFlag(map, "include-ulq")) list.Add(Classification.OptionalGroupUlq);
+        if (HasFlag(map, "include-pacific")) list.Add(Classification.OptionalGroupPacific);
+        if (HasFlag(map, "include-redundant")) list.Add(Classification.OptionalGroupRedundant);
+        foreach (string raw in MultiArg(map, "include-optional"))
+        {
+            foreach (string token in raw.Split([',', ';'], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+                list.Add(token);
+        }
+        return Classification.BuildEnabledOptionalGroups(HasFlag(map, "include-infantry"), list);
+    }
+
     private static async Task<int> CmdPackAsync(string[] args)
     {
         var map = ParseArgs(args);
@@ -257,7 +279,8 @@ internal static partial class Program
         var wopDirs = MultiArg(map, "wop");
         var onlineDirs = MultiArg(map, "online");
         string outPack = RequireArg(map, "out");
-        bool includeInfantry = HasFlag(map, "include-infantry");
+        var enabledOptionalGroups = ParseOptionalGroups(map);
+        bool includeInfantry = enabledOptionalGroups.Contains(Classification.OptionalGroupInfantry);
         var reuseMode = ParseReuseMode(OptionalArg(map, "reuse-mode"));
         string? customVersion = OptionalArg(map, "custom-version");
         string? packDesc = OptionalArg(map, "pack-desc");
@@ -340,7 +363,8 @@ internal static partial class Program
             password: password,
             diffSelection: diffSelection,
             progress: CreateConsoleProgress(),
-            maxParallelism: maxParallelism);
+            maxParallelism: maxParallelism,
+            enabledOptionalGroups: enabledOptionalGroups);
 
         Console.WriteLine(L.T("cli.pack.done_head"));
         Console.WriteLine(L.F("cli.pack.out_pkg", res.OutputPath));
@@ -370,7 +394,8 @@ internal static partial class Program
         string? packDesc = OptionalArg(map, "pack-desc");
         string? srcRecipe = OptionalArg(map, "from-recipe");
         string? dstRecipe = OptionalArg(map, "to-recipe");
-        bool includeInf = HasFlag(map, "include-infantry");
+        var enabledOptionalGroups = ParseOptionalGroups(map);
+        bool includeInf = enabledOptionalGroups.Contains(Classification.OptionalGroupInfantry);
         string levelStr = OptionalArg(map, "level") ?? "fastest";
         string splitSpec = OptionalArg(map, "split-size") ?? "auto";
         long maxVolumeBytes = FileSystemHelper.ParseSplitSize(splitSpec, outPack);
@@ -414,7 +439,8 @@ internal static partial class Program
             sourcePassword: fromPassword,
             targetPassword: toPassword,
             diffSelection: diffSelection,
-            progress: CreateConsoleProgress());
+            progress: CreateConsoleProgress(),
+            enabledOptionalGroups: enabledOptionalGroups);
 
         Console.WriteLine(L.T("cli.diff.done_head"));
         Console.WriteLine(L.F("cli.pack.out_pkg", res.OutputPath));
@@ -497,7 +523,8 @@ internal static partial class Program
         string? password = OptionalArg(map, "password");
         string targetDir = OptionalArg(map, "target") ?? currentWop;
         var extraDonors = MultiArg(map, "donor");
-        bool includeInf = HasFlag(map, "include-infantry");
+        var enabledOptionalGroups = ParseOptionalGroups(map);
+        bool includeInf = enabledOptionalGroups.Contains(Classification.OptionalGroupInfantry);
         bool forceCopy = HasFlag(map, "copy");
         bool dryRun = HasFlag(map, "dry-run");
         bool inheritSave = HasFlag(map, "inherit-save");
@@ -542,7 +569,8 @@ internal static partial class Program
             includeOptionalInfantry: includeInf,
             forceCopy: forceCopy,
             diffSelection: diffSelection,
-            saveOptions: saveOptions);
+            saveOptions: saveOptions,
+            enabledOptionalGroups: enabledOptionalGroups);
 
         Console.WriteLine(L.T("cli.apply.plan_head"));
         Console.WriteLine(L.F("cli.apply.mode_line", plan.IsInPlace ? L.T("cli.apply.mode_inplace") : L.F("cli.apply.mode_side", plan.TargetDirectory)));
@@ -560,10 +588,13 @@ internal static partial class Program
 
         if (dryRun) return plan.MissingCount == 0 ? 0 : 3;
 
+        var skipPolicy = ParseMissingSkipPolicy(map);
         var res = await WopDeltaEngine.ApplyMigrationAsync(plan, deltaPack, progress: CreateConsoleProgress(),
-            createRestorePoint: !HasFlag(map, "no-restore-point"));
+            createRestorePoint: !HasFlag(map, "no-restore-point"), missingSkipPolicy: skipPolicy);
         Console.WriteLine(L.F("cli.apply.done_head", res.ElapsedSeconds, res.TargetDirectory));
         Console.WriteLine(L.F("cli.apply.done_stats", res.TargetWopVersion, res.KeptUnchangedCount, res.HardlinkedCount, res.ExtractedCount, res.DeletedCount));
+        if (res.SkippedMissingCount > 0)
+            Console.WriteLine($"  [warn] Skipped missing: {res.SkippedMissingCount} ({Hashing.FormatBytes(res.SkippedMissingBytes)}; core: {res.SkippedCoreMissingCount}) -> wtsynth_state.json");
         PrintRecoveryLocations(res.RestorePointId, res.BackupPath);
         return 0;
     }
@@ -577,7 +608,8 @@ internal static partial class Program
         string? recipePath = OptionalArg(map, "recipe");
         string targetDir = RequireArg(map, "target");
         var reuseMode = ParseReuseMode(OptionalArg(map, "reuse-mode"));
-        bool includeInfantry = HasFlag(map, "include-infantry");
+        var enabledOptionalGroups = ParseOptionalGroups(map);
+        bool includeInfantry = enabledOptionalGroups.Contains(Classification.OptionalGroupInfantry);
         bool forceCopy = HasFlag(map, "copy");
         bool repair = HasFlag(map, "repair");
         bool overwriteConfig = HasFlag(map, "overwrite-config");
@@ -611,7 +643,8 @@ internal static partial class Program
                 includeOptionalInfantry: includeInfantry,
                 forceCopy: forceCopy,
                 overwriteUserInit: overwriteConfig,
-                saveOptions: saveOptions);
+                saveOptions: saveOptions,
+                enabledOptionalGroups: enabledOptionalGroups);
 
             Console.WriteLine(L.T("cli.synth.delta_plan_head"));
             Console.WriteLine(L.F("cli.apply.mode_line", mPlan.IsInPlace ? L.T("cli.apply.mode_inplace") : L.F("cli.apply.mode_side", mPlan.TargetDirectory)));
@@ -629,10 +662,13 @@ internal static partial class Program
 
             if (!execute) return mPlan.MissingCount == 0 ? 0 : 3;
 
+            var mSkipPolicy = ParseMissingSkipPolicy(map);
             var mRes = await WopDeltaEngine.ApplyMigrationAsync(mPlan, deltaReader, progress: CreateConsoleProgress(),
-                createRestorePoint: !HasFlag(map, "no-restore-point"));
+                createRestorePoint: !HasFlag(map, "no-restore-point"), missingSkipPolicy: mSkipPolicy);
             Console.WriteLine(L.F("cli.synth.delta_done_head", mRes.ElapsedSeconds, mRes.TargetDirectory));
             Console.WriteLine(L.F("cli.apply.done_stats", mRes.TargetWopVersion, mRes.KeptUnchangedCount, mRes.HardlinkedCount, mRes.ExtractedCount, mRes.DeletedCount));
+            if (mRes.SkippedMissingCount > 0)
+                Console.WriteLine($"  [warn] Skipped missing: {mRes.SkippedMissingCount} ({Hashing.FormatBytes(mRes.SkippedMissingBytes)}; core: {mRes.SkippedCoreMissingCount}) -> wtsynth_state.json");
 
             PrintSaveResult(mRes.SaveResult);
             PrintRecoveryLocations(mRes.RestorePointId, mRes.BackupPath);
@@ -666,7 +702,7 @@ internal static partial class Program
             var vr = await Verifier.VerifyDirectoryAsync(recipe, targetDir, VerifyMode.Quick, progress: CreateConsoleProgress());
             onlyPaths = vr.Items
                 .Where(i => i.Status is VerifyStatus.Missing or VerifyStatus.SizeMismatch or VerifyStatus.HashMismatch
-                    || (includeInfantry && i.Status == VerifyStatus.OptionalMissing))
+                    || (i.Status == VerifyStatus.OptionalMissing && !string.IsNullOrEmpty(i.OptionalGroup) && enabledOptionalGroups.Contains(i.OptionalGroup)))
                 .Select(i => i.RelPath)
                 .ToHashSet(StringComparer.OrdinalIgnoreCase);
 
@@ -687,7 +723,8 @@ internal static partial class Program
             includeOptionalInfantry: includeInfantry,
             forceCopy: forceCopy,
             overwriteExistingUserInit: overwriteConfig,
-            onlyPaths: onlyPaths);
+            onlyPaths: onlyPaths,
+            enabledOptionalGroups: enabledOptionalGroups);
 
         Console.WriteLine(L.T("cli.synth.plan_head"));
         Console.WriteLine(L.F("cli.synth.target_wop", plan.WopVersion, plan.RecipeId));
@@ -707,16 +744,19 @@ internal static partial class Program
         Console.WriteLine(L.F("cli.synth.extra_disk", Hashing.FormatBytes(plan.EstimatedDiskBytesNeeded)));
         foreach (string hint in plan.CopyDiagnostics?.FormatHints() ?? []) Console.WriteLine($"  {hint}");
 
-        var compat = CompatibilityEvaluator.EvaluateExact(donorPool, recipe, provider, reuseMode, includeInfantry);
+        var compat = CompatibilityEvaluator.EvaluateExact(donorPool, recipe, provider, reuseMode, includeInfantry, enabledOptionalGroups);
         Console.WriteLine(L.F("cli.synth.compat_rating", compat.Grade, compat.Score, compat.VerdictTitle, compat.VersionRelationLabel));
 
         if (!execute) return plan.MissingCount == 0 ? 0 : 3;
 
+        var skipPolicy = ParseMissingSkipPolicy(map);
         Console.WriteLine(L.T("cli.synth.executing"));
         var res = await Synthesizer.ExecuteAsync(plan, provider, progress: CreateConsoleProgress(),
-            createRestorePoint: !HasFlag(map, "no-restore-point"), saveOptions: saveOptions);
+            createRestorePoint: !HasFlag(map, "no-restore-point"), saveOptions: saveOptions, missingSkipPolicy: skipPolicy);
         Console.WriteLine(L.F("cli.synth.done_head", res.ElapsedSeconds, res.TargetDirectory));
         Console.WriteLine(L.F("cli.synth.done_stats", res.HardlinkedCount, res.PreservedHardlinkCount, res.CopiedCount, res.ExtractedCount, res.SkippedOptionalCount));
+        if (res.SkippedMissingCount > 0)
+            Console.WriteLine($"  [warn] Skipped missing: {res.SkippedMissingCount} ({Hashing.FormatBytes(res.SkippedMissingBytes)}; core: {res.SkippedCoreMissingCount}) -> wtsynth_state.json");
 
         PrintSaveResult(res.SaveResult);
         PrintRecoveryLocations(res.RestorePointId, null);

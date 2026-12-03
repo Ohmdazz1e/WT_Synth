@@ -198,7 +198,7 @@ public static class RecipeSerializer
         sw.WriteLine($"# WtSynth SHA-256 Manifest | WOP {recipe.WopVersion} | Engine {recipe.EngineVersion} | Files: {recipe.Files.Count}");
         foreach (var f in recipe.Files.OrderBy(x => x.RelPath, StringComparer.OrdinalIgnoreCase))
         {
-            if (!includeOptional && f.Role == FileRole.OptionalDlc) continue;
+            if (!includeOptional && Classification.ResolveEffectiveClassification(f).Role == FileRole.OptionalDlc) continue;
             sw.WriteLine($"{f.Sha256}  {f.RelPath}");
         }
     }

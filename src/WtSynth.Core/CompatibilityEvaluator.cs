@@ -468,7 +468,8 @@ public static class CompatibilityEvaluator
         RecipeDocument targetRecipe,
         IObjectProvider? provider = null,
         ReuseMode requestedSynthReuseMode = ReuseMode.SmallerSizeAllMatching,
-        bool includeOptionalInfantry = false)
+        bool includeOptionalInfantry = false,
+        IEnumerable<string>? enabledOptionalGroups = null)
     {
         var clients = donorDirectories
             .Where(d => !string.IsNullOrWhiteSpace(d) && Directory.Exists(d))
@@ -482,7 +483,8 @@ public static class CompatibilityEvaluator
             targetRecipe,
             provider,
             requestedSynthReuseMode,
-            includeOptionalInfantry);
+            includeOptionalInfantry,
+            enabledOptionalGroups);
     }
 
     /// <summary>
@@ -493,7 +495,8 @@ public static class CompatibilityEvaluator
         RecipeDocument targetRecipe,
         IObjectProvider? provider = null,
         ReuseMode requestedSynthReuseMode = ReuseMode.SmallerSizeAllMatching,
-        bool includeOptionalInfantry = false)
+        bool includeOptionalInfantry = false,
+        IEnumerable<string>? enabledOptionalGroups = null)
     {
         var clients = donorPool.Sources.Select(s =>
         {
@@ -511,7 +514,8 @@ public static class CompatibilityEvaluator
             targetRecipe,
             provider,
             requestedSynthReuseMode,
-            includeOptionalInfantry);
+            includeOptionalInfantry,
+            enabledOptionalGroups);
     }
 
     private static CompatibilityReport EvaluateInternal(
@@ -520,9 +524,11 @@ public static class CompatibilityEvaluator
         RecipeDocument targetRecipe,
         IObjectProvider? provider,
         ReuseMode requestedSynthReuseMode,
-        bool includeOptionalInfantry)
+        bool includeOptionalInfantry,
+        IEnumerable<string>? enabledOptionalGroups = null)
     {
         bool exact = donorPool != null;
+        var enabledGroups = Classification.BuildEnabledOptionalGroups(includeOptionalInfantry, enabledOptionalGroups);
         var wtPack = provider as WtPackReader;
         bool hasPack = wtPack != null || (provider != null && provider != NullObjectProvider.Instance);
 
@@ -563,9 +569,9 @@ public static class CompatibilityEvaluator
 
         foreach (var entry in targetRecipe.Files)
         {
-            if (!includeOptionalInfantry
-                && entry.Role == FileRole.OptionalDlc
-                && string.Equals(entry.OptionalGroup, Classification.OptionalGroupInfantry, StringComparison.OrdinalIgnoreCase))
+            var (effectiveRole, effectiveGroup) = Classification.ResolveEffectiveClassification(entry);
+            if (effectiveRole == FileRole.OptionalDlc
+                && (string.IsNullOrEmpty(effectiveGroup) || !enabledGroups.Contains(effectiveGroup)))
             {
                 continue;
             }
@@ -607,7 +613,7 @@ public static class CompatibilityEvaluator
 
             if (exact)
             {
-                bool allowDonor = entry.Role is FileRole.ClientAsset or FileRole.OptionalDlc || anyIsWop;
+                bool allowDonor = effectiveRole is FileRole.ClientAsset or FileRole.OptionalDlc || anyIsWop;
                 bool clientMatched = false;
                 if (allowDonor && donorPool!.Sources.Count > 0)
                 {

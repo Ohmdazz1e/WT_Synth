@@ -3,6 +3,31 @@ namespace WtSynth.Core;
 public static class Classification
 {
     public const string OptionalGroupInfantry = "infantry";
+    public const string OptionalGroupRedundant = "redundant";
+    public const string OptionalGroupVulkan = "vulkan";
+    public const string OptionalGroupUlq = "ulq";
+    public const string OptionalGroupPacific = "hc_pacific";
+
+    public static readonly string[] AllOptionalGroups =
+    [
+        OptionalGroupInfantry,
+        OptionalGroupRedundant,
+        OptionalGroupVulkan,
+        OptionalGroupUlq,
+        OptionalGroupPacific
+    ];
+
+    /// <summary>
+    /// Optional groups whose assets form a coupled set and must be installed all-or-nothing
+    /// (preventing half-baked states such as index-only infantry.rq2/ver without package payload).
+    /// </summary>
+    public static readonly HashSet<string> AtomicOptionalGroups = new(StringComparer.OrdinalIgnoreCase)
+    {
+        OptionalGroupInfantry,
+        OptionalGroupVulkan,
+        OptionalGroupUlq,
+        OptionalGroupPacific
+    };
 
     public static readonly HashSet<string> IgnoredWopTopDirs = new(StringComparer.OrdinalIgnoreCase)
     {
@@ -15,7 +40,8 @@ public static class Classification
 
     public static readonly HashSet<string> IgnoredWopTopFiles = new(StringComparer.OrdinalIgnoreCase)
     {
-        "probe-pid.txt"
+        "probe-pid.txt",
+        "wtsynth_state.json"
     };
 
     public static readonly HashSet<string> IgnoredClientTopDirs = new(StringComparer.OrdinalIgnoreCase)
@@ -39,7 +65,7 @@ public static class Classification
         "win-arm64ec"
     };
 
-    /// <summary>Personal / non-template saves and unused legacy binaries excluded during ingest.</summary>
+    /// <summary>Personal / non-template saves, runtime logs, and unused legacy binaries excluded during ingest.</summary>
     public static readonly HashSet<string> ExcludedWopRelativePaths = new(StringComparer.OrdinalIgnoreCase)
     {
         "client/win64/aces-min-cpu.exe",
@@ -47,12 +73,37 @@ public static class Classification
         "client/shader_warmup_status.blk",
         "data/launcher.log",
         "data/startup-error.log",
+        "data/lan-autostart.log",
         "data/active-save.txt"
     };
 
-    public static readonly HashSet<string> ExcludedSaveAccounts = new(StringComparer.OrdinalIgnoreCase)
+    /// <summary>
+    /// Tier-1 dead/unused online launcher, anti-cheat, crash reporter, diagnostics, and dev leftover files.
+    /// Excluded by default via OptionalGroupRedundant, but toggleable in Advanced Options / Diff Review.
+    /// Note: NvCameraSDK64.dll and openxr_loader.dll are statically imported by aces.exe and must NEVER be listed here.
+    /// </summary>
+    private static readonly HashSet<string> RedundantOptionalExactPaths = new(StringComparer.OrdinalIgnoreCase)
     {
-        "MariMariYeah"
+        "client/launcher.exe",
+        "client/launcherr.dat",
+        "client/sciter.dll",
+        "client/gaijin_downloader.exe",
+        "client/wt_firewall.vdf",
+        "client/wt_win_install.vdf",
+        "client/yupartner.blk",
+        "client/aces_be.exe",
+        "client/beac_wt_mlauncher.exe",
+        "client/win64/beclient_x64.dll",
+        "client/win64/beclient_x64.cfg",
+        "client/bpreport.exe",
+        "client/win64/crashpad_handler.exe",
+        "client/win64/crashpad_wer.dll",
+        "client/win64/gfsdk_aftermath_lib.x64.dll",
+        "client/win64/gfesdk.dll",
+        "client/win64/steam_api64.dll",
+        "client/win64/license-aces",
+        "client/win64/license-cefprocess",
+        "continue.md"
     };
 
     private static readonly HashSet<string> ClientCoreExactPaths = new(StringComparer.OrdinalIgnoreCase)
@@ -226,6 +277,9 @@ public static class Classification
 
     public static bool ShouldExcludeDuringIngest(string relPosix, bool includePersonalSaves = false)
     {
+        if (RecipeSerializer.IsStandaloneRecipePath(relPosix))
+            return true;
+
         if (ExcludedWopRelativePaths.Contains(relPosix))
             return true;
 
@@ -277,20 +331,45 @@ public static class Classification
             return (FileRole.UserInit, null);
         }
 
-        // Everything outside client/ is offline shell
+        // Tier-1 redundant/unused platform, online launcher/anti-cheat, and dev leftovers
+        // (checked before Shell/ClientCore so CONTINUE.md, backend/test_*, and *-arm64ec.dll are covered)
+        if (IsRedundantOptionalPath(low))
+        {
+            return (FileRole.OptionalDlc, OptionalGroupRedundant);
+        }
+
+        // Everything else outside client/ is offline shell
         if (parts[0] != "client")
         {
             return (FileRole.Shell, null);
         }
 
-        // Optional infantry DLC resources (content, content.hq, patch)
+        // Optional infantry DLC resources (content, content.hq, patch, levels/hvg_*, sound/*infantry*)
         if (IsInfantryOptionalPath(low))
         {
             return (FileRole.OptionalDlc, OptionalGroupInfantry);
         }
 
-        // Patched & engine-coupled client core, plus pre-staged offline decal textures
-        // under client/cache/content/ (must always be bundled rather than skipped against online donors)
+        // Optional Vulkan / SpirV shaders
+        if (IsVulkanOptionalPath(low))
+        {
+            return (FileRole.OptionalDlc, OptionalGroupVulkan);
+        }
+
+        // Optional ultra-low quality (ULQ) compatibility shaders
+        if (IsUlqOptionalPath(low))
+        {
+            return (FileRole.OptionalDlc, OptionalGroupUlq);
+        }
+
+        // Optional Pacific historical campaign package (hc_pacific video/campaign pack; keeps normal client/levels/ maps)
+        if (IsPacificOptionalPath(low))
+        {
+            return (FileRole.OptionalDlc, OptionalGroupPacific);
+        }
+
+        // Patched & engine-coupled client core (including standard x86_64 DX11/DX12 compiledShaders),
+        // plus pre-staged offline decal textures under client/cache/content/
         if (ClientCoreExactPaths.Contains(relPosix)
             || low.StartsWith("client/compiledshaders/")
             || IsAllowedClientCachePath(relPosix))
@@ -303,13 +382,138 @@ public static class Classification
 
     public static bool IsInfantryOptionalPath(string lowerRelPosix)
     {
-        return lowerRelPosix.StartsWith("client/content/pkg_infantry/")
+        if (lowerRelPosix.StartsWith("client/content/pkg_infantry/")
             || lowerRelPosix.StartsWith("client/content.hq/pkg_infantry_hq/")
             || lowerRelPosix.StartsWith("client/patch/content/pkg_infantry/")
             || lowerRelPosix.StartsWith("client/patch/content.hq/pkg_infantry_hq/")
             || lowerRelPosix == "client/content/infantry.rq2"
-            || lowerRelPosix == "client/content/infantry.ver";
+            || lowerRelPosix == "client/content/infantry.ver")
+            return true;
+
+        if (lowerRelPosix.StartsWith("client/levels/hvg_") && lowerRelPosix.EndsWith(".bin"))
+            return true;
+
+        if (lowerRelPosix.StartsWith("client/sound/")
+            && lowerRelPosix.IndexOf("infantry", "client/sound/".Length, StringComparison.Ordinal) >= 0)
+            return true;
+
+        return false;
     }
+
+    public static bool IsRedundantOptionalPath(string lowerRelPosix)
+    {
+        if (RedundantOptionalExactPaths.Contains(lowerRelPosix))
+            return true;
+
+        if (lowerRelPosix.StartsWith("client/compiledshaders/") && lowerRelPosix.Contains("arm64ec"))
+            return true;
+
+        if (lowerRelPosix.StartsWith("backend/test_")
+            && (lowerRelPosix.EndsWith(".py") || lowerRelPosix.EndsWith(".cjs")))
+            return true;
+
+        return false;
+    }
+
+    public static bool IsVulkanOptionalPath(string lowerRelPosix)
+    {
+        return lowerRelPosix.StartsWith("client/compiledshaders/")
+            && lowerRelPosix.Contains("spirv")
+            && !lowerRelPosix.Contains("arm64ec");
+    }
+
+    public static bool IsUlqOptionalPath(string lowerRelPosix)
+    {
+        return lowerRelPosix.StartsWith("client/compiledshaders/")
+            && lowerRelPosix.Contains("compatibility")
+            && !lowerRelPosix.Contains("spirv")
+            && !lowerRelPosix.Contains("arm64ec");
+    }
+
+    public static bool IsPacificOptionalPath(string lowerRelPosix)
+    {
+        return lowerRelPosix.StartsWith("client/content/hc_pacific/")
+            || lowerRelPosix == "client/content/hc_pacific.rq2"
+            || lowerRelPosix == "client/content/hc_pacific.ver";
+    }
+
+    /// <summary>
+    /// Resolves the effective (Role, OptionalGroup) of a recipe entry under current classification rules,
+    /// ensuring older recipes and .wtpack archives automatically benefit from updated optional-group rules.
+    /// </summary>
+    public static bool IsCoreRole(FileRole role) => role is FileRole.Shell or FileRole.ClientCore;
+
+    public static (FileRole Role, string? OptionalGroup) ResolveEffectiveClassification(RecipeFileEntry entry)
+    {
+        var (classifiedRole, classifiedGroup) = ClassifyWopFile(entry.RelPath);
+        if (classifiedRole == FileRole.OptionalDlc)
+            return (FileRole.OptionalDlc, classifiedGroup);
+
+        if (entry.Role == FileRole.OptionalDlc)
+            return (FileRole.OptionalDlc, string.IsNullOrWhiteSpace(entry.OptionalGroup) ? OptionalGroupInfantry : entry.OptionalGroup);
+
+        return (entry.Role, entry.OptionalGroup);
+    }
+
+    public static HashSet<string> BuildEnabledOptionalGroups(
+        bool includeOptionalInfantry,
+        IEnumerable<string>? additionalOptionalGroups = null)
+    {
+        var enabled = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        if (includeOptionalInfantry)
+            enabled.Add(OptionalGroupInfantry);
+
+        if (additionalOptionalGroups != null)
+        {
+            foreach (string raw in additionalOptionalGroups)
+            {
+                if (string.IsNullOrWhiteSpace(raw)) continue;
+                string g = raw.Trim();
+                if (g.Equals("all", StringComparison.OrdinalIgnoreCase))
+                {
+                    foreach (string known in AllOptionalGroups)
+                        enabled.Add(known);
+                }
+                else
+                {
+                    enabled.Add(g);
+                }
+            }
+        }
+        return enabled;
+    }
+
+    public static bool IsOptionalEntryIncluded(
+        RecipeFileEntry entry,
+        IReadOnlySet<string> enabledOptionalGroups,
+        DiffRetentionSelection? diffSelection = null)
+    {
+        var (role, group) = ResolveEffectiveClassification(entry);
+        if (role != FileRole.OptionalDlc)
+            return true;
+
+        if (diffSelection != null)
+        {
+            if (diffSelection.ForceIncludeOptionalRelPaths.Contains(entry.RelPath))
+                return true;
+            if (diffSelection.HasExplicitFileChoices && diffSelection.ExcludedRelPaths.Contains(entry.RelPath))
+                return false;
+            if (diffSelection.IsExcludedByUserOrPattern(entry.RelPath))
+                return false;
+        }
+
+        return !string.IsNullOrEmpty(group) && enabledOptionalGroups.Contains(group);
+    }
+
+    public static string GetOptionalGroupDisplayName(string? group) => (group ?? "").ToLowerInvariant() switch
+    {
+        OptionalGroupInfantry => L.T("core.opt.group.infantry"),
+        OptionalGroupRedundant => L.T("core.opt.group.redundant"),
+        OptionalGroupVulkan => L.T("core.opt.group.vulkan"),
+        OptionalGroupUlq => L.T("core.opt.group.ulq"),
+        OptionalGroupPacific => L.T("core.opt.group.hc_pacific"),
+        _ => string.IsNullOrWhiteSpace(group) ? L.T("core.opt.group.other") : group
+    };
 
     /// <summary>
     /// Returns true if the file is a pure 3D model (.grp) or texture (.dxp.bin) asset package
@@ -332,7 +536,12 @@ public static class Classification
         if (reuseMode == ReuseMode.AbsoluteCompatibilityStandalone)
             return false;
 
-        if (entry.Role is not (FileRole.ClientAsset or FileRole.OptionalDlc))
+        var (effectiveRole, _) = ResolveEffectiveClassification(entry);
+        if (effectiveRole is not (FileRole.ClientAsset or FileRole.OptionalDlc))
+            return false;
+
+        // Non-client files (e.g. CONTINUE.md or backend/test_* under redundant) never exist in online clients
+        if (!entry.RelPath.StartsWith("client/", StringComparison.OrdinalIgnoreCase))
             return false;
 
         return reuseMode == ReuseMode.SmallerSizeAllMatching
