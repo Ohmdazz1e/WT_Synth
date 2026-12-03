@@ -183,14 +183,20 @@ public static class WopDeltaEngine
             }
             else if (Directory.Exists(sourceInputPath))
             {
-                srcRecipe = !string.IsNullOrEmpty(sourceRecipeOverridePath) && File.Exists(sourceRecipeOverridePath)
-                    ? RecipeSerializer.LoadAny(sourceRecipeOverridePath, sourcePassword)
-                    : await RecipeSerializer.IngestOfflineDirectoryAsync(
+                if (!string.IsNullOrEmpty(sourceRecipeOverridePath) && File.Exists(sourceRecipeOverridePath))
+                {
+                    srcRecipe = RecipeSerializer.LoadAny(sourceRecipeOverridePath, sourcePassword);
+                    RecipeSerializer.EnsureNotOnlineReferenceManifest(srcRecipe, sourceRecipeOverridePath);
+                }
+                else
+                {
+                    srcRecipe = await RecipeSerializer.IngestOfflineDirectoryAsync(
                         sourceInputPath,
                         includePersonalSaves: includePersonalSaves,
                         maxParallelism: maxParallelism,
                         progress: progress,
                         ct: ct);
+                }
             }
             else
             {
@@ -209,15 +215,24 @@ public static class WopDeltaEngine
             else if (Directory.Exists(targetInputPath))
             {
                 dstWopDir = Path.GetFullPath(targetInputPath);
-                rawDstRecipe = preloadedTargetRecipe
-                    ?? (!string.IsNullOrEmpty(targetRecipeOverridePath) && File.Exists(targetRecipeOverridePath)
-                        ? RecipeSerializer.LoadAny(targetRecipeOverridePath, targetPassword)
-                        : await RecipeSerializer.IngestOfflineDirectoryAsync(
-                            dstWopDir,
-                            includePersonalSaves: includePersonalSaves,
-                            maxParallelism: maxParallelism,
-                            progress: progress,
-                            ct: ct));
+                if (preloadedTargetRecipe != null)
+                {
+                    rawDstRecipe = preloadedTargetRecipe;
+                }
+                else if (!string.IsNullOrEmpty(targetRecipeOverridePath) && File.Exists(targetRecipeOverridePath))
+                {
+                    rawDstRecipe = RecipeSerializer.LoadAny(targetRecipeOverridePath, targetPassword);
+                    RecipeSerializer.EnsureNotOnlineReferenceManifest(rawDstRecipe, targetRecipeOverridePath);
+                }
+                else
+                {
+                    rawDstRecipe = await RecipeSerializer.IngestOfflineDirectoryAsync(
+                        dstWopDir,
+                        includePersonalSaves: includePersonalSaves,
+                        maxParallelism: maxParallelism,
+                        progress: progress,
+                        ct: ct);
+                }
             }
             else
             {

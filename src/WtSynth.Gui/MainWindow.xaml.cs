@@ -521,6 +521,16 @@ public partial class MainWindow : Window
         try
         {
             var r = RecipeSerializer.LoadAny(dlg.FileName, pwd);
+            if (RecipeSerializer.IsOnlineReferenceManifest(r))
+            {
+                MessageBox.Show(
+                    this,
+                    L.F("gui.mw.msg.online_manifest_for_import", Path.GetFileName(dlg.FileName), r.WopVersion),
+                    L.T("gui.mw.msg.online_manifest_wrong_slot_title"),
+                    MessageBoxButton.OK,
+                    MessageBoxImage.Warning);
+                return;
+            }
             var choice = new RecipeChoice { Recipe = r, SourceKind = RecipeSourceKind.ExternalFile, ExternalFileName = Path.GetFileName(dlg.FileName) };
             _recipes.Insert(0, choice);
             if (selectForSynth) SynthRecipeCombo.SelectedItem = choice;
@@ -1849,6 +1859,30 @@ public partial class MainWindow : Window
         return (directories, manifests);
     }
 
+    private bool RejectOnlineManifestInExistingRecipeSlot(string filePath)
+    {
+        if (!RecipeSerializer.IsStandaloneRecipePath(filePath) || !File.Exists(filePath))
+            return false;
+        try
+        {
+            var recipe = RecipeSerializer.LoadAny(filePath);
+            if (!RecipeSerializer.IsOnlineReferenceManifest(recipe))
+                return false;
+
+            MessageBox.Show(
+                this,
+                L.F("gui.mw.msg.online_manifest_for_existing_recipe", Path.GetFileName(filePath), recipe.WopVersion),
+                L.T("gui.mw.msg.online_manifest_wrong_slot_title"),
+                MessageBoxButton.OK,
+                MessageBoxImage.Warning);
+            return true;
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
     private void OnPackBrowseExistingRecipe(object sender, RoutedEventArgs e)
     {
         var dlg = new OpenFileDialog
@@ -1856,7 +1890,7 @@ public partial class MainWindow : Window
             Title = L.T("gui.mw.dlg.pack_existing_recipe"),
             Filter = L.T("gui.mw.filter.recipe_only")
         };
-        if (dlg.ShowDialog() == true)
+        if (dlg.ShowDialog() == true && !RejectOnlineManifestInExistingRecipeSlot(dlg.FileName))
             PackExistingRecipeBox.Text = dlg.FileName;
     }
 
@@ -2068,6 +2102,7 @@ public partial class MainWindow : Window
                     {
                         Log(L.F("gui.mw.log.loading_recipe", existingRecipePath));
                         recipe = await Task.Run(() => RecipeSerializer.LoadAny(existingRecipePath, existingRecipePwd), ct);
+                        RecipeSerializer.EnsureNotOnlineReferenceManifest(recipe, existingRecipePath);
                     }
                     else
                     {
@@ -2213,12 +2248,13 @@ public partial class MainWindow : Window
         {
             Title = forOnlinePack ? L.T("gui.mw.dlg.export_manifest_save_online") : L.T("gui.mw.dlg.export_manifest_save_delta"),
             FileName = forOnlinePack ? "pack_baseline.wtrecipe.br" : "wop_baseline.wtrecipe.br",
-            DefaultExt = ".wtrecipe.br",
+            DefaultExt = ".br",
+            AddExtension = true,
             Filter = L.T("gui.mw.filter.manifest_br")
         };
         if (saveDialog.ShowDialog(this) != true) return;
 
-        string outputPath = saveDialog.FileName;
+        string outputPath = RecipeSerializer.NormalizeManifestOutputPath(saveDialog.FileName, ensureExtension: true);
         int maxParallelism = ReadParallelism(parallelCombo);
         var sw = Stopwatch.StartNew();
         var (ct, progress) = BeginOperation(L.T("gui.mw.op.export_manifest"), sw);
@@ -2317,7 +2353,8 @@ public partial class MainWindow : Window
             Title = L.T("gui.mw.dlg.delta_from_recipe"),
             Filter = L.T("gui.mw.filter.recipe_only")
         };
-        if (dlg.ShowDialog() == true) DeltaFromRecipeBox.Text = dlg.FileName;
+        if (dlg.ShowDialog() == true && !RejectOnlineManifestInExistingRecipeSlot(dlg.FileName))
+            DeltaFromRecipeBox.Text = dlg.FileName;
     }
 
     private void OnDeltaBrowseToRecipe(object sender, RoutedEventArgs e)
@@ -2327,7 +2364,8 @@ public partial class MainWindow : Window
             Title = L.T("gui.mw.dlg.delta_to_recipe"),
             Filter = L.T("gui.mw.filter.recipe_only")
         };
-        if (dlg.ShowDialog() == true) DeltaToRecipeBox.Text = dlg.FileName;
+        if (dlg.ShowDialog() == true && !RejectOnlineManifestInExistingRecipeSlot(dlg.FileName))
+            DeltaToRecipeBox.Text = dlg.FileName;
     }
 
     private async void OnDeltaScanDiffsClick(object sender, RoutedEventArgs e) => await TryOpenDeltaDiffDialogAsync();

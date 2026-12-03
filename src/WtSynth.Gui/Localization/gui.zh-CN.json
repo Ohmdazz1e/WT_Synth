@@ -1012,6 +1012,9 @@
     "gui.mw.missing.core_force_title": "高风险警告：包含核心缺失文件！",
     "gui.mw.missing.core_force_body": "⚠️ 高风险操作确认！\n\n本次共缺少 {0} 个文件（{1}），其中包含 {2} 个核心必需文件（{3}）：\n{4}\n\n强行跳过核心文件后，生成的 WOP 目录可能无法启动或运行崩溃！\n所有跳过的缺失文件与管理器版本信息都将写入 wtsynth_state.json。\n\n确定仍要强行跳过全部缺失文件并继续吗？",
     "gui.mw.log.skipped_missing_summary": "[警告] 已跳过 {0} 个缺失文件（{1}，其中核心文件 {2} 个），完整明细与管理器版本已写入 wtsynth_state.json。",
-    "gui.mw.done.skipped_missing_note": "\n\n⚠️ 已跳过缺失文件：{0} 个（{1}，含核心 {2} 个），完整清单与管理器版本已记录在 wtsynth_state.json。"
+    "gui.mw.done.skipped_missing_note": "\n\n⚠️ 已跳过缺失文件：{0} 个（{1}，含核心 {2} 个），完整清单与管理器版本已记录在 wtsynth_state.json。",
+    "gui.mw.msg.online_manifest_wrong_slot_title": "选错清单位置（联机版参考清单）",
+    "gui.mw.msg.online_manifest_for_import": "你选择的「{0}」是一份联机版参考清单（{1}），不是离线版 WOP 配方，不能用于合成或校验离线版 WOP 目录。\n\n如果你要制作兼容该正版版本的在线合成包，请切换到「制作补丁包 → 在线合成包」，在参考列表中点击「导入原版本清单…」添加。",
+    "gui.mw.msg.online_manifest_for_existing_recipe": "你选择的「{0}」是一份联机版参考清单（{1}），不能填到「已有 WOP 配方」输入框中。\n\n请改在上方「参考联机版 / 对比清单」区域点击「导入原版本清单…」添加它。"
   }
 }

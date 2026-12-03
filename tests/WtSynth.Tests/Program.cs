@@ -54,6 +54,7 @@ internal static partial class Program
             (nameof(V3MigrationAndRecovery), V3MigrationAndRecovery),
             (nameof(V3OnlinePackage), V3OnlinePackage),
             (nameof(OnlinePackReferenceManifest), OnlinePackReferenceManifest),
+            (nameof(ManifestExtensionNormalizationAndOnlineManifestGuard), ManifestExtensionNormalizationAndOnlineManifestGuard),
             (nameof(OfflineDecalCacheBundled), OfflineDecalCacheBundled),
             (nameof(OptionalGroupsStrictSkipAndNoHalfBakedInfantry), OptionalGroupsStrictSkipAndNoHalfBakedInfantry),
             (nameof(SkipMissingPolicyAndReceiptRecording), SkipMissingPolicyAndReceiptRecording),
@@ -140,6 +141,65 @@ internal static partial class Program
         var standalone = await Packager.BuildPackageAsync([(recipe, modified)], [], At(root, "standalone.wtpack"),
             reuseMode: ReuseMode.AbsoluteCompatibilityStandalone, referenceManifestPaths: [manifestPath]);
         Check(standalone.SkippedByDonorCount == 0 && standalone.PackedUniqueObjects == 3, "Standalone strategy packs all files independently");
+    }
+
+    private static async Task ManifestExtensionNormalizationAndOnlineManifestGuard(string root)
+    {
+        Check(RecipeSerializer.NormalizeManifestOutputPath("pack_baseline.wtrecipe.br.wtrecipe.br.wtrecipe.br")
+            == "pack_baseline.wtrecipe.br", "Repeated .wtrecipe.br suffixes collapse to one");
+        Check(RecipeSerializer.NormalizeManifestOutputPath("wop_baseline.wtrecipe.br.br", ensureExtension: true)
+            == "wop_baseline.wtrecipe.br", "Trailing extra .br after .wtrecipe.br collapses cleanly");
+        Check(RecipeSerializer.NormalizeManifestOutputPath("custom.br", ensureExtension: true)
+            == "custom.wtrecipe.br", "Bare .br from SaveFileDialog normalizes to .wtrecipe.br");
+        Check(RecipeSerializer.NormalizeManifestOutputPath("custom.wtrecipe", ensureExtension: true)
+            == "custom.wtrecipe.br", "Partial .wtrecipe appends .br");
+        Check(RecipeSerializer.NormalizeManifestOutputPath("custom", ensureExtension: true)
+            == "custom.wtrecipe.br", "Extensionless path gets .wtrecipe.br");
+        Check(RecipeSerializer.NormalizeManifestOutputPath("bad.txt", ensureExtension: false)
+            == "bad.txt", "Non-manifest extension remains untouched when ensureExtension is false");
+
+        string onlineDir = At(root, "online-client");
+        string wopDir = At(root, "wop-dir");
+        Put(onlineDir, "content/a.grp", "same");
+        Put(onlineDir, "aces.vromfs.bin", "online-core");
+        Put(wopDir, "client/content/a.grp", "same");
+        Put(wopDir, "client/aces.vromfs.bin", "wop-core");
+        Put(wopDir, "WarThunderOffline.exe", "launcher");
+
+        string duplicatedPath = At(root, "pack_baseline.wtrecipe.br.wtrecipe.br.wtrecipe.br");
+        string cleanPath = At(root, "pack_baseline.wtrecipe.br");
+        var onlineManifest = await RecipeSerializer.ExportPackReferenceManifestAsync(onlineDir, duplicatedPath);
+        Check(File.Exists(cleanPath) && !File.Exists(duplicatedPath), "Export normalizes duplicated .wtrecipe.br filename");
+        Check(RecipeSerializer.IsOnlineReferenceManifest(onlineManifest), "Exported online manifest is detected as online reference");
+
+        var wopRecipe = await RecipeSerializer.IngestOfflineDirectoryAsync(wopDir);
+        Check(!RecipeSerializer.IsOnlineReferenceManifest(wopRecipe), "WOP offline recipe is not flagged as online reference");
+
+        bool blockedScan = false;
+        try
+        {
+            await DiffFileManager.ScanOnlinePackDiffsAsync([wopDir], [], ReuseMode.SmallerSizeAllMatching, false,
+                existingRecipePath: cleanPath);
+        }
+        catch (InvalidDataException) { blockedScan = true; }
+        Check(blockedScan, "Online manifest is rejected as existing WOP recipe during diff scan");
+
+        bool blockedPack = false;
+        try
+        {
+            await Packager.BuildPackageAsync([(onlineManifest, wopDir)], [], At(root, "should-fail.wtpack"));
+        }
+        catch (InvalidDataException) { blockedPack = true; }
+        Check(blockedPack, "Online manifest is rejected as WOP source recipe during packaging");
+
+        bool blockedDelta = false;
+        try
+        {
+            await WopDeltaEngine.BuildDeltaPackageAsync(wopDir, wopDir, At(root, "delta-fail.wtpack"),
+                targetRecipeOverridePath: cleanPath);
+        }
+        catch (InvalidDataException) { blockedDelta = true; }
+        Check(blockedDelta, "Online manifest is rejected as target WOP recipe override during delta packaging");
     }
 
     private static async Task OfflineDecalCacheBundled(string root)

@@ -39,6 +39,56 @@ public static class RecipeSerializer
         path.EndsWith(".wtrecipe.br", StringComparison.OrdinalIgnoreCase)
         || path.EndsWith(".wtrecipe.json", StringComparison.OrdinalIgnoreCase);
 
+    /// <summary>
+    /// Collapses repeated ".wtrecipe.br" suffixes (e.g. from Windows multi-dot SaveFileDialog)
+    /// and optionally ensures the path ends with a single ".wtrecipe.br" suffix.
+    /// </summary>
+    public static string NormalizeManifestOutputPath(string outputPath, bool ensureExtension = false)
+    {
+        const string ext = ".wtrecipe.br";
+        string normalized = (outputPath ?? string.Empty).Trim();
+        if (normalized.Length == 0)
+            return normalized;
+
+        while (normalized.EndsWith(ext + ext, StringComparison.OrdinalIgnoreCase))
+            normalized = normalized[..^ext.Length];
+
+        if (!ensureExtension)
+            return normalized;
+
+        while (normalized.EndsWith(ext + ".br", StringComparison.OrdinalIgnoreCase))
+            normalized = normalized[..^3];
+
+        while (normalized.EndsWith(ext + ext, StringComparison.OrdinalIgnoreCase))
+            normalized = normalized[..^ext.Length];
+
+        if (normalized.EndsWith(ext, StringComparison.OrdinalIgnoreCase))
+            return normalized;
+        if (normalized.EndsWith(".wtrecipe", StringComparison.OrdinalIgnoreCase))
+            return normalized + ".br";
+        if (normalized.EndsWith(".br", StringComparison.OrdinalIgnoreCase))
+            return normalized[..^3] + ext;
+        return normalized + ext;
+    }
+
+    /// <summary>
+    /// Returns true when the recipe was exported as an online War Thunder reference manifest
+    /// (e.g. pack_baseline.wtrecipe.br with recipeId "online_&lt;version&gt;") rather than a WOP offline recipe.
+    /// </summary>
+    public static bool IsOnlineReferenceManifest(RecipeDocument? recipe) =>
+        recipe != null && recipe.RecipeId.StartsWith("online_", StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>
+    /// Rejects online client reference manifests when a WOP offline recipe is required.
+    /// </summary>
+    public static void EnsureNotOnlineReferenceManifest(RecipeDocument recipe, string? sourcePath = null)
+    {
+        if (!IsOnlineReferenceManifest(recipe))
+            return;
+        string label = string.IsNullOrWhiteSpace(sourcePath) ? recipe.WopVersion : Path.GetFileName(sourcePath);
+        throw new InvalidDataException(L.F("core.err.online_manifest_not_wop_recipe", label, recipe.WopVersion));
+    }
+
     public static async Task<RecipeDocument> ExportComparisonManifestAsync(
         string wopRootDir,
         string outputPath,
@@ -47,6 +97,7 @@ public static class RecipeSerializer
         IProgress<ProgressUpdate>? progress = null,
         CancellationToken ct = default)
     {
+        outputPath = NormalizeManifestOutputPath(outputPath);
         if (!outputPath.EndsWith(".wtrecipe.br", StringComparison.OrdinalIgnoreCase))
             throw new ArgumentException(L.T("core.err.manifest_ext_required"), nameof(outputPath));
 
@@ -67,6 +118,7 @@ public static class RecipeSerializer
         IProgress<ProgressUpdate>? progress = null,
         CancellationToken ct = default)
     {
+        outputPath = NormalizeManifestOutputPath(outputPath);
         string root = Path.GetFullPath(sourceDirectory);
         if (Directory.Exists(Path.Combine(root, "client")))
             return await ExportComparisonManifestAsync(root, outputPath, maxParallelism: maxParallelism,

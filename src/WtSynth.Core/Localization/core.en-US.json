@@ -406,6 +406,7 @@
     "core.opt.group.ulq": "ULQ Compatibility Shaders",
     "core.opt.group.hc_pacific": "Pacific Campaign Pack",
     "core.opt.group.other": "Optional Component",
-    "core.err.cannot_skip_core_missing": "{0} core required file(s) ({1}) are missing and cannot be skipped under the safe policy: {2}. Explicitly force-skip core missing files if you intend to continue anyway."
+    "core.err.cannot_skip_core_missing": "{0} core required file(s) ({1}) are missing and cannot be skipped under the safe policy: {2}. Explicitly force-skip core missing files if you intend to continue anyway.",
+    "core.err.online_manifest_not_wop_recipe": "\"{0}\" is an online client reference manifest ({1}), not a WOP offline recipe. To use it when building an online synthesis pack, click \"Import Reference Manifest…\" under Create Pack → Online Synthesis Pack instead."
   }
 }

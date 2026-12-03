@@ -1012,6 +1012,9 @@
     "gui.mw.missing.core_force_title": "High-Risk Warning: Core Files Missing!",
     "gui.mw.missing.core_force_body": "⚠️ High-risk confirmation!\n\n{0} file(s) ({1}) are missing, including {2} core required file(s) ({3}):\n{4}\n\nForce-skipping core files may prevent the WOP installation from launching or cause crashes.\nAll skipped files and manager metadata will be recorded in wtsynth_state.json.\n\nForce-skip all missing files and continue anyway?",
     "gui.mw.log.skipped_missing_summary": "[Warning] Skipped {0} missing file(s) ({1}, core: {2}); full details and manager version saved to wtsynth_state.json.",
-    "gui.mw.done.skipped_missing_note": "\n\n⚠️ Skipped missing files: {0} ({1}, core: {2}). Full list and manager version recorded in wtsynth_state.json."
+    "gui.mw.done.skipped_missing_note": "\n\n⚠️ Skipped missing files: {0} ({1}, core: {2}). Full list and manager version recorded in wtsynth_state.json.",
+    "gui.mw.msg.online_manifest_wrong_slot_title": "Online Reference Manifest Selected in Wrong Slot",
+    "gui.mw.msg.online_manifest_for_import": "\"{0}\" is an online War Thunder reference manifest ({1}), not a WOP offline recipe, so it cannot be used to synthesize or verify a WOP directory.\n\nTo build an online synthesis pack compatible with this official client version, go to Create Pack → Online Synthesis Pack and click \"Import Reference Manifest…\".",
+    "gui.mw.msg.online_manifest_for_existing_recipe": "\"{0}\" is an online War Thunder reference manifest ({1}) and cannot be placed in the \"Existing WOP Recipe\" box.\n\nInstead, add it via \"Import Reference Manifest…\" in the Online Reference / Baseline list above."
   }
 }

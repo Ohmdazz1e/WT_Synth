@@ -324,6 +324,7 @@ public static class DiffFileManager
             if (wopDirs.Count == 1 && !string.IsNullOrEmpty(existingRecipePath) && File.Exists(existingRecipePath))
             {
                 recipe = await Task.Run(() => RecipeSerializer.LoadAny(existingRecipePath), ct);
+                RecipeSerializer.EnsureNotOnlineReferenceManifest(recipe, existingRecipePath);
             }
             else
             {
@@ -889,14 +890,18 @@ public static class DiffFileManager
         }
         if (Directory.Exists(inputPath))
         {
-            return !string.IsNullOrEmpty(recipeOverridePath) && File.Exists(recipeOverridePath)
-                ? await Task.Run(() => RecipeSerializer.LoadAny(recipeOverridePath, packPassword), ct)
-                : await RecipeSerializer.IngestOfflineDirectoryAsync(
-                    inputPath,
-                    includePersonalSaves: includePersonalSaves,
-                    maxParallelism: maxParallelism,
-                    progress: progress,
-                    ct: ct);
+            if (!string.IsNullOrEmpty(recipeOverridePath) && File.Exists(recipeOverridePath))
+            {
+                var overrideRecipe = await Task.Run(() => RecipeSerializer.LoadAny(recipeOverridePath, packPassword), ct);
+                RecipeSerializer.EnsureNotOnlineReferenceManifest(overrideRecipe, recipeOverridePath);
+                return overrideRecipe;
+            }
+            return await RecipeSerializer.IngestOfflineDirectoryAsync(
+                inputPath,
+                includePersonalSaves: includePersonalSaves,
+                maxParallelism: maxParallelism,
+                progress: progress,
+                ct: ct);
         }
         throw new FileNotFoundException(L.F("core.err.wop_path_not_found", inputPath));
     }

@@ -68,6 +68,7 @@ public static class Packager
 
         foreach (var (recipe, goldenDir) in wopSources)
         {
+            RecipeSerializer.EnsureNotOnlineReferenceManifest(recipe);
             string goldenRoot = Path.GetFullPath(goldenDir);
             var keptRecipeFiles = new List<RecipeFileEntry>(recipe.Files.Count);
 
